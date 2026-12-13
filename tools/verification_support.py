@@ -2,9 +2,11 @@
 
 import argparse
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
 
+@contextmanager
 def recognition_image():
     from PIL import Image, ImageDraw, ImageFont
 
@@ -18,7 +20,10 @@ def recognition_image():
     draw = ImageDraw.Draw(image)
     draw.text((30, 50), "Invoice total 123.45 USD", fill="black", font=font)
     draw.text((30, 120), "Reference ABC2026", fill="black", font=font)
-    return image
+    try:
+        yield image
+    finally:
+        image.close()
 
 
 def regression_paths(kind):
