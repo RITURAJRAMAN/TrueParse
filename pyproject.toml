@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trueparse"
+version = "2.0.0b1"
+authors = [{ name = "Rituraj Raman" }]
+classifiers = ["Development Status :: 4 - Beta"]
+description = "Offline PDF extraction with provenance and durable document jobs"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["pdfplumber>=0.11,<0.12", "pydantic>=2.10,<3", "filelock>=3.16,<4", "platformdirs>=4,<5", "fonttools>=4.50,<5"]
+
+[project.urls]
+Homepage = "https://github.com/RITURAJRAMAN/TrueParse"
+Documentation = "https://github.com/RITURAJRAMAN/TrueParse#readme"
+"API Reference" = "https://github.com/RITURAJRAMAN/TrueParse/blob/main/docs/API_References.md"
+"SDK Reference" = "https://github.com/RITURAJRAMAN/TrueParse/blob/main/docs/SDK_References.md"
+Repository = "https://github.com/RITURAJRAMAN/TrueParse.git"
+Issues = "https://github.com/RITURAJRAMAN/TrueParse/issues"
+Changelog = "https://github.com/RITURAJRAMAN/TrueParse/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+docling = [
+  "docling==2.156.0",
+  "docling-core==2.109.0",
+  "docling-ibm-models==4.0.5",
+  "docling-parse==7.28.0",
+  "doclang==0.10.1",
+  "rapidocr==3.10.0",
+  "opencv-python-headless==4.10.0.84",
+]
+glmocr = ["trueparse[vision,docling]", "glmocr==0.1.5", "torchvision>=0.26,<1", "opencv-contrib-python==4.10.0.84"]
+paddleocr = ["trueparse[vision]", "paddleocr[doc-parser]==3.8.0", "paddlex==3.8.0"]
+zeroocr = ["trueparse[layout]"]
+server = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "python-multipart>=0.0.20,<1", "psutil>=6,<8"]
+vision = ["transformers>=5.24,<6", "torch>=2.11,<3", "accelerate>=1.16,<2", "sentencepiece>=0.2,<1"]
+layout = ["doclayout-yolo==0.0.4", "torch>=2.11,<3", "torchvision>=0.26,<1", "huggingface-hub>=1,<3"]
+dev = ["pytest>=8,<10", "httpx>=0.28,<1", "reportlab>=4,<5", "ruff>=0.11,<1", "build>=1,<2", "twine>=6,<7"]
+
+[project.scripts]
+trueparse = "trueparse.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/trueparse"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/trueparse", "/pyproject.toml", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

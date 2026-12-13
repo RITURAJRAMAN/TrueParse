@@ -1,0 +1,20 @@
+FROM python:3.12-slim
+ARG PRESET=glmocr
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir torch==2.11.0 torchvision==0.26.0 --index-url "$TORCH_INDEX_URL"
+COPY pyproject.toml README.md LICENS[E] ./
+COPY src ./src
+RUN case "$PRESET" in glmocr|paddleocr|zeroocr|docling) ;; *) exit 1 ;; esac \
+    && pip install --no-cache-dir ".[server,$PRESET]" \
+    && python -m trueparse.models "$PRESET" --cache-dir /opt/trueparse/models \
+    && useradd --create-home --uid 10001 trueparse \
+    && mkdir -p /var/lib/trueparse && chown trueparse:trueparse /var/lib/trueparse
+ENV TRUEPARSE_MODEL_CACHE=/opt/trueparse/models \
+    TRUEPARSE_ENABLED_MODES=$PRESET \
+    TRUEPARSE_OFFLINE=1 \
+    PYTHONDONTWRITEBYTECODE=1
+USER trueparse
+EXPOSE 8000
+CMD ["trueparse", "serve", "--host", "0.0.0.0", "--data-dir", "/var/lib/trueparse", "--job-timeout", "3600"]

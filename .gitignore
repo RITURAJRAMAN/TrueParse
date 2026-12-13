@@ -119,3 +119,7 @@ temp/
 
 # Local agent/editor settings
 .claude/
+.trueparse/
+.models/
+.experiments/
+output/

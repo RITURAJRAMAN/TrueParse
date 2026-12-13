@@ -1,0 +1,9 @@
+FROM python:3.12-slim
+WORKDIR /app
+COPY pyproject.toml README.md LICENS[E] ./
+COPY src ./src
+RUN pip install --no-cache-dir '.[server]' && useradd --create-home --uid 10001 trueparse && mkdir -p /var/lib/trueparse && chown trueparse:trueparse /var/lib/trueparse
+USER trueparse
+EXPOSE 8000
+ENV PYTHONDONTWRITEBYTECODE=1
+CMD ["trueparse", "serve", "--host", "0.0.0.0", "--data-dir", "/var/lib/trueparse"]

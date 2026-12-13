@@ -1,0 +1,37 @@
+{
+  "source_sha256": "a19bddbe9cfd136de02fbd266335034a31d507efe790dfec0241be9aa0b0a5a0",
+  "scope": "Source-checked spot checks; passing does not establish whole-document accuracy",
+  "pages": {
+    "55": {
+      "ordered": ["Enabling Investments", "1. Build", "Talent Management", "(i) Talent Acquisition", "(ii) Talent Development", "In FY 2026, TCS", "(iii) Talent Retention", "(iv) Equal Opportunity and Inclusion"],
+      "headings": ["Talent Management", "Talent Acquisition", "Talent Development", "Talent Retention"]
+    },
+    "56": {"phrases": ["2,900", "1.1%", "Infrastructure", "Brand Building", "New Ventures"]},
+    "62": {"ordered": ["Volatile global", "The volatility of geo-political", "Broad-based business mix", "Disruptive Technologies", "Technology disruption", "Investments in large-scale re-skilling"]},
+    "69": {
+      "table_shape": [26, 11],
+      "cells": [
+        [0, "Revenue from operations", "FY 2026", "267,021"],
+        [0, "Revenue from operations", "FY 2025", "255,324"],
+        [0, "Employee cost", "FY 2026", "154,994"],
+        [0, "EBIT", "FY 2026", "66,838"],
+        [0, "Profit before tax", "FY 2026", "70,355"],
+        [0, "Profit after tax", "FY 2026", "52,820"],
+        [0, "Net worth", "FY 2026", "107,240"],
+        [0, "Headcount", "FY 2026", "584,519"]
+      ]
+    },
+    "73": {"table_shape": [3, 2], "phrases": ["Material Topic", "Approach", "Board effectiveness", "Avoidance of conflict"]},
+    "181": {
+      "table_count": 2,
+      "cells": [
+        [0, "Government bonds and securities (quoted)", "March 31, 2026", "132"],
+        [0, "Government bonds and securities (quoted)", "March 31, 2025", "186"],
+        [1, "Mutual fund units (quoted)", "March 31, 2026", "4,692"],
+        [1, "Corporate bonds and debentures (quoted)", "March 31, 2026", "4,709"],
+        [1, "Corporate bonds (quoted)", "March 31, 2026", "64"],
+        [1, "Certificate of deposits (quoted)", "March 31, 2026", "1,790"]
+      ]
+    }
+  }
+}
