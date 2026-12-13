@@ -11,7 +11,7 @@ on:
       docker_tag:
         description: "Docker version tag to publish"
         required: true
-        default: "0.1.3"
+        default: "2.0.0b1"
         type: string
 
 env:
@@ -19,9 +19,18 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
   docker-publish:
+    needs: verify
     name: Build & Publish Container Image
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [native, glmocr, paddleocr, zeroocr, docling]
     permissions:
       contents: read
       packages: write
@@ -30,25 +39,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+      - name: Require adopted project license
+        shell: bash
+        run: test -s LICENSE
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
       - name: Set up Python
-        if: github.ref_type == 'tag'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Verify release tag
-        if: github.ref_type == 'tag'
+      - name: Verify package version
+        id: release
+        env:
+          MANUAL_VERSION: ${{ inputs.docker_tag }}
         shell: bash
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then TAG_VERSION="$MANUAL_VERSION"; fi
           PACKAGE_VERSION=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
           test "$TAG_VERSION" = "$PACKAGE_VERSION"
+          echo "version=$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$PACKAGE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "stable=true" >> "$GITHUB_OUTPUT"; fi
           echo "Verified release tag v$TAG_VERSION matches pyproject.toml"
 
       - name: Log in to GitHub Container Registry
@@ -63,21 +77,37 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
-            type=raw,value=latest,enable=${{ github.event_name == 'workflow_dispatch' }}
-            type=raw,value=${{ inputs.docker_tag }},enable=${{ github.event_name == 'workflow_dispatch' && inputs.docker_tag != 'latest' }}
+            type=raw,value=${{ steps.release.outputs.version }}-${{ matrix.preset }}
+            type=raw,value=${{ steps.release.outputs.version }},enable=${{ matrix.preset == 'native' }}
+            type=semver,pattern={{major}}.{{minor}},suffix=-${{ matrix.preset }},enable=${{ steps.release.outputs.stable == 'true' }}
+            type=raw,value=${{ matrix.preset }},enable=${{ steps.release.outputs.stable == 'true' }}
+            type=raw,value=latest,enable=${{ steps.release.outputs.stable == 'true' && matrix.preset == 'native' }}
 
-      - name: Build and push Docker image
+      - name: Build candidate locally
         uses: docker/build-push-action@v5
         with:
           context: .
-          file: ./Dockerfile
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          file: ${{ matrix.preset == 'native' && './packaging/docker/Dockerfile.cpu' || './packaging/docker/Dockerfile.models' }}
+          build-args: PRESET=${{ matrix.preset }}
+          load: true
+          tags: trueparse:validation
           labels: ${{ steps.meta.outputs.labels }}
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Install smoke-test dependencies
+        run: python -m pip install httpx reportlab
+      - name: Exercise job submission and every export on the candidate image
+        run: |
+          python -c "from reportlab.pdfgen.canvas import Canvas; c=Canvas('smoke.pdf'); c.drawString(72,720,'Invoice total 123.45 USD'); c.save()"
+          python tools/verify_container.py --image trueparse:validation --pdf smoke.pdf --mode ${{ matrix.preset }} --job-timeout 1800
+      - name: Push the tested image
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            docker tag trueparse:validation "$tag"
+            docker push "$tag"
+          done <<< "$IMAGE_TAGS"

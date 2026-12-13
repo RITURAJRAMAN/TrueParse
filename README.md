@@ -1,317 +1,265 @@
 # TrueParse
 
-Local PDF extraction for applications and retrieval pipelines.
+Offline PDF extraction for Python applications and local HTTP services.
 
-TrueParse turns a PDF into readable Markdown, structured document JSON, plain
-text, HTML, or source-backed chunks. You choose the outputs. Nothing is saved
-until your application explicitly saves the result.
+- **Outputs:** Markdown and JSON.
+- **Default:** Native parsing; optional local OCR and layout models.
+- **Release:** `2.0.0b1` (unpublished). See the [changelog](CHANGELOG.md) for migration notes.
 
-This checkout is version **0.1.3**.
+**Jump to:** [Install](#install) · [Python](#python) · [Outputs](#outputs) · [CLI](#cli) · [HTTP API](#http-api) · [Python client](#python-client) · [Docker](#docker) · [Storage](#storage)
 
-## Start with one call
+## Install
 
-Install from this checkout:
+Run these commands from the repository checkout. The base package requires Python 3.10+.
 
-```bash
-pip install .
-```
+| Mode | Install | Parse to Markdown | What it does |
+| --- | --- | --- | --- |
+| Native (default) | `pip install .` | `trueparse parse report.pdf --format markdown` | Extracts embedded PDF text and supported tables without OCR |
+| GLM-OCR | `pip install ".[glmocr]"` | `trueparse parse report.pdf --mode glmocr --format markdown` | Local OCR with a Docling fallback |
+| PaddleOCR-VL | `pip install ".[paddleocr]"` | `trueparse parse report.pdf --mode paddleocr --format markdown` | PaddleOCR-VL 1.6 recognition and layout |
+| ZeroOCR | `pip install ".[zeroocr]"` | `trueparse parse report.pdf --mode zeroocr --format markdown` | Native text plus DocLayout detection; no OCR |
+| Docling | `pip install ".[docling]"` | `trueparse parse report.pdf --mode docling --format markdown` | Docling layout, OCR, and tables |
 
-```python
-from trueparse import parse
+- Add `server` for HTTP: `pip install ".[server]"` or `pip install ".[server,glmocr]"`.
+- After publication, pin the beta explicitly: `pip install "trueparse[paddleocr]==2.0.0b1"`.
+- Installed extras do not change the default mode.
 
-result = parse("report.pdf")
-print(result.markdown)
-```
+- First model use downloads and verifies its weights. To prefetch, run
+  `trueparse prepare glmocr`, `trueparse prepare paddleocr`,
+  `trueparse prepare zeroocr`, or `trueparse prepare docling`. Native needs no weights.
+- The same mode names work in Python (`mode=...`) and HTTP submissions
+  (multipart `mode`). For HTTP, install the extra with `server` and enable the
+  chosen mode with `trueparse serve --enable-modes MODE`.
 
-The default is Markdown, local automatic OCR when available, no images, and no
-output files. Install `pip install ".[ocr]"` to recognize scanned documents.
-Native PDFs work without the OCR extra.
+## Python
 
-## Request what your application needs
-
-```python
-result = parse(
-    "report.pdf",
-    formats=["markdown", "json", "chunks"],
-    images="base64",
-    json_options={"coordinates": True},
-)
-
-print(result.markdown)
-for node in result.iter_nodes():
-    print(node.type, node.id, node.content)
-print(result.chunks)
-print(result.warnings)
-```
-
-Supported formats are `markdown`, `json`, `text`, `html`, and `chunks`.
-Unrequested outputs are `None`. Results are typed Pydantic models;
-`result.model_dump(mode="json")` produces the HTTP response representation.
-
-`images` controls visual delivery across all exports:
-
-- `none` (default): omit visual assets.
-- Visual occurrences remain in JSON when bytes are omitted; check their
-  `availability` instead of treating missing bytes as missing document content.
-- `base64`: self-contained embedded images in JSON, Markdown, and HTML.
-- `path` (local SDK): relative links plus `result.get_asset(asset_id)`; save the
-  result to materialize the linked files.
-
-`json_options` affects **only JSON**: coordinates, document metadata, hierarchy,
-quality metrics, relationships, text-only projection, and table representations.
-It does not change Markdown, HTML, or chunks. JSON coordinates default to false;
-chunks retain available source provenance independently.
-
-Document JSON uses schema **3.0**: `nodes` stores each logical element once,
-`reading_order` supplies its traversal order, and `pages[].node_ids` links physical
-placements. A cross-page table has multiple source fragments and one logical
-node. Images are separate assets referenced by visual occurrences.
+See the [SDK reference](docs/SDK_References.md) for parser options and the HTTP client.
 
 ```python
-from trueparse import CanonicalDocument, get_schema
+from trueparse import ExportSpec, ParseConfig, Parser
 
-document = CanonicalDocument.model_validate(result.document)
-schema = get_schema("document")
+with Parser() as parser:
+    result = parser.parse("document.pdf", page_numbers=[1])
+    print(result.document.status)
+    print(result.render(ExportSpec(format="markdown")))
+    result.export(ExportSpec(view="structured"), "document.json")
 ```
 
-Results expose `status`, `scope`, structured `issues`, and per-format
-`representations` accounting. `partial` signals known extraction failures.
-Image omission is an output choice, not an extraction error. Success does not
-certify perfect accuracy. Headers/footers are preserved; metadata titles are not
-inserted into body content. Plain-text tables use tab-separated cells; Markdown
-uses embedded HTML when cell spans require it.
+### Choose how to parse
 
-## Save explicitly
+| Need | Use |
+| --- | --- |
+| Parse all pages | `parser.parse(path_or_bytes)` |
+| Select PDF pages | `parser.parse(path, page_numbers=[1, 3])` (one-based) |
+| Enable a model for one call | `parser.parse(path, mode="glmocr")` after installing the extra |
+| Process multiple PDFs | Iterate over `parser.parse_many(paths)`; input and I/O errors are yielded per file |
+| Reject partial results | `Parser(ParseConfig(errors="strict"))`; catch `PartialResultError` from `trueparse.exceptions` and inspect its `result` |
 
-```python
-result.save("exports/report")
+- Omit `mode` for native parsing. There is no constructor or persistent mode.
+- Inspect document status and page issues before trusting partial results.
+- Use native or Docling for `tables="off"`; Paddle and GLM do not support it.
+
+### Models and caching
+
+- First use downloads and verifies the selected weights. GLM also prepares its Docling fallback.
+- Prefetch before going offline: `trueparse prepare glmocr`, then use `Parser(offline=True)`.
+- Set `device`, `cache_dir`, or `TRUEPARSE_MODEL_CACHE` to control placement.
+- Reuse a parser across calls. Switching model presets evicts the previous runtime; native calls do not load or evict models. Close the parser or use a context manager.
+
+## Outputs
+
+| Output | Request | Contents |
+| --- | --- | --- |
+| Markdown | `ExportSpec(format="markdown")` | Logical reading order and tables; not a pixel-perfect PDF replica |
+| Layout JSON | `ExportSpec(view="layout")` | Full extraction evidence |
+| Structured JSON | `ExportSpec(view="structured")` | Ordered elements with geometry or the upstream provider document |
+| Text JSON | `ExportSpec(view="text")` | Text in JSON; not a standalone text file |
+
+- Native and ZeroOCR retain schema 0.2 records; Docling, Paddle, and GLM retain provider documents in schema 0.3.
+- Native handles embedded text and supported table grids. Use a recognition preset for scans.
+- Complex layouts, borderless tables, unsupported font encodings, and OCR can still produce errors.
+## CLI
+
+```sh
+trueparse parse report.pdf --format json --json-view structured
+trueparse parse scan.pdf --mode glmocr --format markdown
 ```
 
-Use a new or empty directory. TrueParse refuses a nonempty directory, protecting
-existing files and preventing outputs from different runs from getting mixed.
-For `report.pdf`, the directory contains only requested `report.md`, `report.json`,
-`report.chunks.jsonl`, etc., plus populated `assets/images/` or `assets/figures/`
-when path-based images were requested. The source PDF is never copied.
+## HTTP API
 
-## Use the same result over HTTP
+See the [API reference](docs/API_References.md) for request fields, job states, and errors.
 
-Install and start the service, including background jobs and batches:
-
-```bash
-pip install ".[api]"
+```sh
+pip install ".[server]"
 trueparse serve
 ```
 
-Open [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
-Immediate parsing uses `POST /v1/parse`; `GET /health` reports service availability.
-Optional `/v1/jobs` and `/v1/batches` endpoints provide durable background work.
+- Default address: `127.0.0.1:8000`. No credentials are required; this is a local service, not a hosted multi-user service.
+- To enable GLM, install `.[server,glmocr]` and run `trueparse serve --enable-modes glmocr --job-timeout 1800`. Enabled weights are prepared before readiness. Requests still default to native.
 
-```bash
-curl http://127.0.0.1:8000/v1/parse \
-  -F 'file=@report.pdf' \
-  -F 'options={"formats":["markdown","json"],"images":"base64"}'
+| Action | Route |
+| --- | --- |
+| Submit one PDF | `POST /v1/jobs`; multipart `file` |
+| Submit several PDFs | `POST /v1/batches`; repeated multipart `files` |
+| Poll | `GET /v1/jobs/{id}` or `GET /v1/batches/{id}` |
+| Fetch result or export | `GET /v1/jobs/{id}/result` or `/export?format=json&view=structured` |
+| Cancel | `POST /v1/jobs/{id}/cancel` or `POST /v1/batches/{id}/cancel` |
+| Discover capabilities | `GET /v1/capabilities`, `/openapi.json`, `/health/live`, `/health/ready` |
+
+Submission also accepts multipart `mode` and `options` (a JSON-encoded parse configuration).
+Submit a job, then substitute the returned `id` below:
+
+```sh
+curl -F "file=@report.pdf" http://127.0.0.1:8000/v1/jobs
+curl http://127.0.0.1:8000/v1/jobs/JOB_ID
+curl "http://127.0.0.1:8000/v1/jobs/JOB_ID/export?format=markdown"
 ```
 
-A Python HTTP client uses the same options and result properties:
+Submission returns HTTP 202. Poll until `succeeded` or `partial` before
+requesting an export; handle `failed` and `cancelled` as terminal outcomes.
+For Markdown, omit `view`. The default server address is `127.0.0.1:8000`.
 
-```bash
-pip install ".[client]"
-```
+### Default service limits
+
+| Limit | Default |
+| --- | --- |
+| File size | 32 MiB |
+| Batch size | 20 documents / 64 MiB |
+| Concurrent uploads | 4 |
+| Outstanding jobs | 100 |
+| Job timeout | 120 seconds |
+| Worker RSS limit | 4,096 MiB |
+
+- Override queue, timeout, and RSS limits with `--max-pending-jobs`, `--job-timeout`, and `--worker-memory-mb`.
+- One coordinator owns each data directory. Jobs survive restart with bounded document-level retries.
+## Python client
+
+Install the independent client with `pip install -e ./packages/client`.
+Its `submit(..., mode="glmocr")` and `submit_batch(..., mode="glmocr")`
+methods use server-side resources. Omitted mode is native.
 
 ```python
-from trueparse import TrueParseClient
-
-with TrueParseClient("http://127.0.0.1:8000") as client:
-    result = client.parse("report.pdf", formats=["markdown", "json"])
-    print(result.markdown)
-    result.save("exports/remote-report")
-```
-
-Direct parsing keeps bounded uploads in memory, applies a hard execution deadline,
-and returns the requested data. It creates no document artifact directories,
-upload staging files, or job database. Save or store the response in your own
-application. HTTP image delivery is `none` or `base64`.
-
-## Async applications and existing queues
-
-```python
-from trueparse import aparse
-
-async def ingest(path):
-    result = await aparse(path, formats=["markdown", "chunks"])
-    return result.model_dump(mode="json")
-```
-
-Use `parse()` inside your existing Celery, RQ, task runner, or worker. TrueParse
-owns extraction; your application can keep its own scheduling and storage, or
-use the optional durable job service below. Local parsing needs no database.
-
-## Background jobs and batches
-
-The API manages background workers automatically. Jobs use SQLite and managed
-input/result files under `data/jobs` by default; direct parsing remains in memory.
-Set `TRUEPARSE_JOBS_ROOT` to change that directory, or `TRUEPARSE_JOBS_ENABLED=false`
-to disable jobs and their storage. All job reads and writes use the configured API key.
-
-```python
-from trueparse import TrueParseClient
+from trueparse_client import TrueParseClient
 
 with TrueParseClient() as client:
-    job = client.submit_job("report.pdf", formats=["json", "markdown"])
-    status = client.wait_for_job(job.job_id, timeout=180)
-    if status.state == "succeeded":
-        result = client.get_job_result(job.job_id)
-        print(result.markdown)
-
-    batch = client.submit_batch(["first.pdf", "second.pdf"], formats=["text"])
-    print(batch.batch_id, batch.counts)
+    job_id = client.submit("report.pdf")["id"]
+    job = client.wait(job_id, timeout=300)
+    if job["state"] in {"succeeded", "partial"}:
+        document = client.result(job_id)  # Full result as a dictionary
+    else:
+        raise RuntimeError(job)
 ```
 
-Jobs support progress, cancellation, bounded restart recovery, idempotent
-submission keys and automatic expiry. Batch files succeed/fail independently.
-See the [job HTTP contract](docs/API_References.md#durable-jobs-and-batches) and
-[SDK methods](docs/SDK_References.md#durable-job-client) for states, limits and storage.
+A client wait timeout does not cancel the server job. Keep the ID and resume
+polling or cancel explicitly.
 
-For bounded local processing without a service:
+## Docker
+
+### Pull from GitHub Container Registry
+
+After the beta is published, pull the image for your mode from
+`ghcr.io/riturajraman/trueparse`.
+
+| Mode | Beta tag |
+| --- | --- |
+| Native | `2.0.0b1` or `2.0.0b1-native` |
+| GLM-OCR | `2.0.0b1-glmocr` |
+| PaddleOCR-VL | `2.0.0b1-paddleocr` |
+| ZeroOCR | `2.0.0b1-zeroocr` |
+| Docling | `2.0.0b1-docling` |
+
+```sh
+docker pull ghcr.io/riturajraman/trueparse:2.0.0b1-paddleocr
+docker run --rm -p 127.0.0.1:8000:8000 -v trueparse-jobs:/var/lib/trueparse ghcr.io/riturajraman/trueparse:2.0.0b1-paddleocr
+```
+
+Substitute the tag you want. Model weights are bundled in their respective
+images; send the matching `mode` to use them. Requests without a mode stay
+native. Beta releases do not update `latest`.
+
+### Build locally from the checkout
+
+The [native Dockerfile](packaging/docker/Dockerfile.cpu) contains no model assets.
+The [model Dockerfile](packaging/docker/Dockerfile.models) accepts
+`PRESET=glmocr|paddleocr|zeroocr|docling`, installs dependencies and embeds verified
+weights during build. It starts offline with that preset enabled; requests
+still default to native. Its PyTorch build defaults to CPU; a compatible CUDA
+wheel index can be supplied through `TORCH_INDEX_URL`.
+The model image uses a 3,600-second job timeout: the native image's 120-second
+default is too short for measured multi-page local model runs. Override the
+server command when your document sizes require a different execution budget.
+
+```sh
+docker build -f packaging/docker/Dockerfile.cpu -t trueparse:native .
+docker run --rm -p 127.0.0.1:8000:8000 -v trueparse-jobs:/var/lib/trueparse trueparse:native
+```
+
+For a model image, build with
+`docker build -f packaging/docker/Dockerfile.models --build-arg PRESET=paddleocr -t trueparse:paddleocr .`
+and substitute `trueparse:paddleocr` in the run command. Send `mode=paddleocr`
+when submitting jobs that need it. Keep the localhost port binding unless you
+deliberately want other hosts to reach this credential-free API.
+
+## Development and release status
+
+```sh
+pip install -e ".[server,dev]" -e ./packages/client
+pytest
+ruff check src tests packages/client tools
+ruff format --check src tests packages/client tools
+```
+
+TrueParse's own code is [MIT licensed](LICENSE). See the [changelog](CHANGELOG.md)
+for version history. This beta has not been published.
+
+## Queue admission and retry keys
+
+The server defaults to 100 outstanding documents, counting queued, running and
+cancel-requested jobs. Set `--max-pending-jobs N` or
+`create_app(max_pending_jobs=N)`. Batch children count individually; a batch
+is accepted entirely or rejected with HTTP 429 and Retry-After. Completed jobs
+do not count against this limit. This is not a disk quota.
+
+An optional `Idempotency-Key` header makes job and batch submissions retry-safe.
+Keys contain 1–128 visible ASCII characters and are scoped to the data directory.
+Matching retries return the existing job/batch with its current state, even when
+the queue is full. Changing document bytes, filenames, document order, mode,
+effective parsing options, or single-job/batch operation returns HTTP 409.
+Keys persist across server restarts and have no automatic expiry. No key means
+each submission is independent. The client does not automatically retry uploads.
 
 ```python
-from contextlib import closing
-from trueparse import parse_many
-
-if __name__ == "__main__":
-    with closing(parse_many(["first.pdf", "second.pdf"], formats=["text"])) as outcomes:
-        for outcome in outcomes:
-            print(outcome.input_index, outcome.error or outcome.result.text)
+job = client.submit("report.pdf", mode="native", idempotency_key="report-run-001")
 ```
 
-`aparse_many()` is an async iterator; use `async for` and `contextlib.aclosing`
-when stopping early. Both helpers isolate parsing in bounded worker processes.
+Use `trueparse-client report.pdf --idempotency-key report-run-001` from the CLI.
+The server reports storage-write failures as HTTP 507 for insufficient disk space
+or HTTP 503 for other storage/database availability problems.
 
-## CLI
+## Storage
 
-```bash
-trueparse parse report.pdf                         # Markdown to stdout
-trueparse parse report.pdf -f json -f chunks       # Response JSON to stdout
-trueparse parse report.pdf -o exports/report       # Explicit save
-trueparse parse report.pdf --images base64 -f json
-trueparse inspect report.pdf
-```
+Users control all accepted job data and model caches. TrueParse does not enforce
+disk quotas, expire accepted jobs, or provide retention/deletion policies.
+Use `--data-dir` for job metadata/uploads/results and `--cache-dir` (or
+`TRUEPARSE_MODEL_CACHE`) for model assets. Python accepts `Parser(cache_dir=...)`
+and `create_app(data_dir=..., cache_dir=...)`.
 
-The CLI uses the same options and extraction contract as the SDK.
+Bind-mount or use a Docker volume at `/var/lib/trueparse` for job data.
+Mount model assets at `/opt/trueparse/models`, or choose another path with
+`TRUEPARSE_MODEL_CACHE`. Mounting over preloaded model assets hides them; use
+an already prepared cache for offline model images. Read-only prepared caches
+are supported. Job storage must be writable by container UID 10001.
 
-## Errors, limits, and advanced controls
+Stop the server before moving its data directory; preserve the SQLite database
+and job subdirectories together. Retention, backups and deletion are managed
+by the user. Rejected submissions only clean up their own unaccepted staging
+files; they do not remove previously accepted jobs.
 
-```python
-from trueparse import ParseError, parse
+## Sustained-job checks
 
-try:
-    result = parse("private.pdf", password="example", max_pages=10)
-except ParseError as error:
-    print(error.code.value, error.message)
-```
-
-Page failures produce warnings while recoverable pages continue. Warnings remain
-visible even when JSON and quality scores were not requested. Unknown request
-options are rejected rather than silently ignored.
-
-Common controls are `profile="fast"|"balanced"|"accurate"|"maximum_accuracy"`,
-`ocr="auto"|"always"|"never"`, `max_pages`, `chunk_size`, and `chunk_overlap`.
-Chunk budgets use an approximate word counter by default. For exact
-`cl100k_base` or `o200k_base` counts, provision the optional tokenizer during setup:
-
-```bash
-pip install ".[tokenizer]"
-python -c "import tiktoken; [tiktoken.get_encoding(n) for n in ('cl100k_base', 'o200k_base')]"
-```
-
-Then pass `chunk_tokenizer="o200k_base"` with `formats=["chunks"]` in either
-the SDK or HTTP options. Parsing never downloads encoding data. For offline
-deployment, use the same persistent `TIKTOKEN_CACHE_DIR` during setup and parsing,
-or set `TRUEPARSE_TOKENIZER_DIR` to a directory containing named `.tiktoken` files.
-`TRUEPARSE_TOKENIZER_FILE` supports a single encoding file.
-Chunks include document-scoped IDs, `source_spans`, the counter name, and
-`budget_exceeded` when an indivisible table row exceeds the requested budget.
-Source text offsets are zero-based with exclusive ends; coordinates use
-unrotated PDF points, measured from the top left.
-
-`result.metrics["stage_timings_ms"]` and `result.metrics["stage_calls"]` expose
-the work actually performed. Text-only requests skip unused table renderers and
-document graphs.
-
-For a hard local deadline, set `timeout_seconds`; parsing then runs in a supervised
-process. Standalone scripts using this option must put the call under the standard
-`if __name__ == "__main__":` guard. Ordinary local calls need no child process.
-The HTTP service always enforces its configured deadline.
-
-Set `strict=True` to reject known extraction issues with `EXTRACTION_INCOMPLETE`.
-This cannot detect unknown omissions. Resource exhaustion raises
-`PDF_RESOURCE_LIMIT`; results are never silently truncated. Pass `limits` as a
-dictionary or public `ResourceLimits` model. Defaults are 25 million pixels per
-render, 100 million rendered pixels total, 200 OCR pages, 64 MiB of assets,
-128 MiB of serialized response, 200,000 nodes and 250,000 table cells.
-
-Normalized paragraphs retain `source_texts` and `normalization_map` when changed.
-Lists expose nested `children`. Visuals inside tables remain separate occurrences
-linked by `parent_table_id`. Cells containing an uninterpreted vector annotation
-use `kind="visual_marker"`; the marker does not claim a recognized value.
-
-PDF extraction is heuristic. Complex tables, unusual fonts, and reading order
-need validation on your own documents. Quality scores are diagnostics, not
-calibrated probabilities. TrueParse does not promise chart-series understanding,
-general handwritten-document recognition, LaTeX reconstruction, or perfect PDF
-layout reproduction.
-
-## Development and deployment
-
-```bash
-uv sync --frozen --extra dev --extra ocr --extra tokenizer
-uv run pytest
-uv run ruff check src tests
-uv run mypy
-```
-
-See the [API References](docs/API_References.md),
-[SDK References](docs/SDK_References.md) for usage and integration examples.
-
-### Source organization
-
-```text
-src/
-  api/          HTTP app, routes, uploads, settings and error responses
-  cli/          Command-line entry points
-  sdk/          Public local facade, HTTP client and result helpers
-  contracts/    Public request/response/document models and JSON schemas
-  config/       Parser configuration and extraction profiles
-  models/       Internal document, element, asset and geometry models
-  extraction/   PDF text/images/drawings, tables and OCR adapters
-  processing/   Classification, typography, reading order and reconstruction
-  pipeline/     Orchestration, per-page stages and result assembly
-  exporters/    JSON projection, Markdown, HTML, text and table rendering
-  chunking/     Retrieval chunks and token counting
-  io/           Source loading, path containment and filesystem persistence
-  runtime/      Worker supervision, resource budgets and timing
-  jobs/         Durable admission, leases, cancellation and retention
-```
-
-Packaging maps the `trueparse` package directly to `src`; run `uv sync` before
-using the checkout. Import the supported SDK from `trueparse`. Extraction adapters recover evidence;
-processing modules reconstruct logical content; exporters render the resulting
-models. HTTP and CLI adapters use the shared request contract. The ASGI entry
-point is `trueparse.api.app:app`.
-
-Local validation covers Windows Python 3.10, 3.12 and 3.14, Linux container lifecycle,
-and bounded workload checks. CI includes Python 3.10 through 3.14; hosted runs
-require publishing the tested revision. Sustained target-host capacity and broad
-extraction fidelity remain release evidence requirements.
-
-The reference documents include Python and JavaScript integration examples.
-
-Release history is in the [changelog](CHANGELOG.md).
-
-Docker is optional: `docker compose up --build` starts the API with all endpoints
-and managed background processing in one container.
-The image can omit OCR with `--build-arg INSTALL_OCR=false`.
-Durable job data uses a named volume; `docker compose down` preserves it.
-Use `docker compose down -v` only when deleting persisted job data is intended.
-
-MIT license for TrueParse source; dependencies retain their own licenses.
+`python tools/soak_jobs.py report.pdf --jobs 40 --data-dir output/soak`
+runs bounded batches, retries each submission with the same key, validates
+source/mode consistency, and records worker RSS. All results remain in the
+chosen directory. Add `--mode zeroocr --cache-dir .models` to exercise model reuse.
+A finite run is diagnostic evidence, not proof that all long-running workloads
+are leak-free.

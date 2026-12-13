@@ -1,0 +1,9 @@
+"""Shared server admission defaults; library extraction limits remain in ParseConfig."""
+
+MAX_BATCH_DOCUMENTS = 20
+MAX_BATCH_BYTES = 64 * 1024 * 1024
+MAX_REQUEST_BYTES = 65 * 1024 * 1024
+MAX_CONCURRENT_UPLOADS = 4
+DEFAULT_PENDING_JOBS = 100
+DEFAULT_JOB_TIMEOUT = 120
+DEFAULT_WORKER_MEMORY_MB = 4096

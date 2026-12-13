@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trueparse-client"
+version = "2.0.0b1"
+authors = [{ name = "Rituraj Raman" }]
+classifiers = ["Development Status :: 4 - Beta"]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+description = "Lightweight HTTP client for a self-hosted TrueParse server"
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.28,<1"]
+
+[project.urls]
+Homepage = "https://github.com/RITURAJRAMAN/TrueParse"
+Documentation = "https://github.com/RITURAJRAMAN/TrueParse/blob/main/docs/SDK_References.md#http-client"
+"API Reference" = "https://github.com/RITURAJRAMAN/TrueParse/blob/main/docs/API_References.md"
+Repository = "https://github.com/RITURAJRAMAN/TrueParse.git"
+Issues = "https://github.com/RITURAJRAMAN/TrueParse/issues"
+Changelog = "https://github.com/RITURAJRAMAN/TrueParse/blob/main/CHANGELOG.md"
+
+[project.scripts]
+trueparse-client = "trueparse_client.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/trueparse_client"]

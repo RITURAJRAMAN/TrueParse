@@ -1,0 +1,27 @@
+{
+  "source_sha256": "f76e021893a51c31b035f55f70f1844e9328b0bfa845b0773e7636ceeaf0391d",
+  "scope": "Visually source-checked holdout pages 2 and 3; checks cover selected headings, metric/value associations and column order, not whole-document accuracy",
+  "pages": {
+    "2": {
+      "headings": ["Contents", "Q2 2026 Results", "Q2 2026 Non-GAAP Results", "Related Information"],
+      "ordered": ["Contents", "Q2 2026 Results", "Key Financial & Operating Metrics", "Revenue by Geographic Area", "Q2 2026 Non-GAAP Results", "Related Information"]
+    },
+    "3": {
+      "headings": ["Q2 2026 Key Metrics", "FINANCIAL RESULTS SUMMARY"],
+      "phrases": [
+        "Total Revenues: $61.5M",
+        "GAAP Gross Margin: 69%",
+        "Non-GAAP Gross Margin: 73%",
+        "GAAP Operating Margin: 8%",
+        "Non-GAAP Operating Margin: 22%",
+        "GAAP Diluted EPS: $0.10",
+        "Non-GAAP Diluted EPS: $0.27",
+        "Operating Cash Flow: $16.4M",
+        "Cash Used for Capital Expenditures: $14.1M",
+        "Shares issued: 1.9M shares",
+        "Proceeds (net of underwriting discounts and commissions of $3.9M): $81.8M"
+      ],
+      "ordered": ["Q2 2026 Key Metrics", "Total Revenues: $61.5M", "Cash Used for Capital Expenditures: $14.1M", "Secondary Offering in May 2026", "Shares issued: 1.9M shares", "FINANCIAL RESULTS SUMMARY", "Q2 2026 Upfront revenue was 20%"]
+    }
+  }
+}

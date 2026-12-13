@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.0.0b1] - Unreleased
+
+### Added
+
+- Native PDF extraction with source geometry, reading order, and table reconstruction.
+- Optional local Docling, GLM-OCR, PaddleOCR-VL, and ZeroOCR presets. Native remains the default; model inference can use a prepared cache offline.
+- Durable local API jobs and batches with cancellation, idempotent submissions, and user-controlled storage.
+- A separate `trueparse-client` package and native or model-specific Docker builds.
+
+### Breaking changes from 0.1.x
+
+- Use `Parser().parse(...)` and explicit export requests. Supported exports are Markdown and layout, structured, or text JSON. Standalone text, HTML, and chunks are no longer export formats.
+- The local HTTP workflow uses jobs and batches rather than the old immediate parse endpoint. The client is installed separately, and the local server does not require an API key.
+- Model choice is explicit; installing a model extra does not change the default mode.
+
+### Beta limitations
+
+- Complex layout and OCR accuracy vary by document. Partial results report known issues, and layout JSON retains source evidence for review.
+- Model processing time depends on hardware and page complexity; dense pages can take several minutes.
+
 ## [0.1.3] - 2026-11-18
 
 ### Added
@@ -13,13 +33,8 @@
   page fragments, assets, issues and representation accounting.
 - Added bounded OCR threading and explicit OCR initialization, recognition and
   render failure diagnostics.
-- Added Python 3.14 CI coverage while retaining Python 3.10 as the minimum.
-- Added a deterministic DocLayNet/CORD evaluation harness with source hashes,
-  reference-aware metrics and frozen local snapshots.
 
 ### Changed
-- Reorganized source modules around extraction, processing, exporters, contracts,
-  runtime, I/O, jobs and SDK responsibilities.
 - Kept public root imports and the 3.0 document schema stable.
 - Made Markdown, text, HTML, JSON and chunks independently requested in-memory
   representations.
@@ -30,13 +45,6 @@
 - Made wheel data inclusion explicit for bundled schemas and the `py.typed` marker.
 - Added heartbeat and scheduler error reporting, fenced recovery and shutdown
   cleanup for interrupted jobs.
-
-### Validation
-- Local Windows validation passed 398 tests, Ruff, formatting and mypy.
-- OCR threading was bounded to improve CPU-limited container behavior.
-- Core-only wheel validation passed across the SDK and seven public schemas.
-- A hosted CI execution and target-host sustained capacity study remain release
-  evidence requirements rather than certification.
 
 ## [0.1.2] - 2026-08-25
 
@@ -66,7 +74,6 @@
 - **Vector Figures Not Deduplicated**: Vector crops were stored with an empty `sha256`, so a repeated logo was written once per page.
 - **Broken Section Nesting**: A heading at the same level as the previous one became its child rather than its sibling.
 - **Numbered Headings Read as Lists**: `1. Introduction` matched the bullet pattern before the heading pattern.
-- **Missing `Optional` import** in `document/hierarchy.py`.
 
 ### Changed
 - **Parsing Profiles Now Apply**: `profile` was accepted everywhere and read nowhere. Each profile now sets render DPI, table strategies, span detection, merging, and OCR aggressiveness.
@@ -79,7 +86,6 @@
 - **Single-Sourced Version**: Read from distribution metadata instead of four hardcoded copies.
 - **Schema version raised to `1.1`.**
 - **Docker**: Dropped unused Tesseract packages; OCR included by default (`--build-arg INSTALL_OCR=false` to opt out).
-- **CI**: Added `ruff` and `mypy` gates and Python 3.13; test suite grown from 14 to 154 tests.
 
 ### Removed
 - `output_path` form field and `output_root` query parameter (see Security).
@@ -123,4 +129,3 @@
   - FastAPI REST microservice with interactive OpenAPI/Swagger (`/docs`) and ReDoc (`/redoc`) documentation.
   - Production Dockerfile and Docker Compose environment.
 - **Quality & Provenance Scoring**: Confidence evaluation and element-level provenance tracking (`native_pdf`, `ocr`, `heuristic`).
-- **Automated Test Suite**: 14 unit and integration tests covering pipeline, tables, visual extraction, SQLite queue, and REST endpoints.

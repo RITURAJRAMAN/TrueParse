@@ -1,641 +1,308 @@
-import asyncio
-import json
-import multiprocessing
-import sqlite3
 import time
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import aclosing, closing
-from unittest.mock import Mock
 
-import httpx
 import pytest
-from fastapi.testclient import TestClient
 
-from trueparse import ParseError, TrueParseClient, aparse_many, get_schema, parse, parse_many
-from trueparse.api.app import app
-from trueparse.contracts.jobs import JobError, JobProgress, ParseOutcome
-from trueparse.contracts.request import ParseRequest
-from trueparse.jobs.settings import JobSettings
-from trueparse.jobs.store import JobServiceError, JobStore
-from trueparse.jobs.worker import JobWorker
+from trueparse import ParseConfig
+from trueparse.exceptions import InputError
+from trueparse.jobs import TERMINAL, JobStore, JobWorker
 
 
-@pytest.fixture
-def store(tmp_path):
-    return JobStore(
-        JobSettings(root=tmp_path / "jobs", heartbeat_seconds=0.05, lease_seconds=1, max_upload_bytes=1024**2)
-    )
-
-
-def admit(store, contents, *, batch=False, key=None, **options):
-    stage = store.begin_stage()
-    try:
-        files = []
-        for index, content in enumerate(contents):
-            path = store.storage.path("staging", stage) / str(index)
-            path.write_bytes(content)
-            files.append(("same.pdf", path))
-        request = ParseRequest(formats=["json", "text"], ocr="never", timeout_seconds=20, **options)
-        return store.admit(stage, files, request, batch=batch, key=key)
-    finally:
-        store.discard_stage(stage)
-
-
-def drive(worker, identifiers, timeout=30):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        worker.tick()
-        jobs = [worker.store.get(identifier) for identifier in identifiers]
-        if all(job.state in ("succeeded", "failed", "cancelled") for job in jobs):
-            return jobs
-        time.sleep(0.02)
-    pytest.fail("Worker did not reach terminal state")
-
-
-def test_outcome_requires_exactly_one_value():
-    with pytest.raises(ValueError):
-        ParseOutcome(input_index=0, filename="x.pdf")
-    assert (
-        ParseOutcome(input_index=0, filename="x.pdf", error=JobError(code="X", message="x")).error.code == "X"
-    )
-
-
-def test_disabled_jobs_do_not_create_storage(tmp_path, monkeypatch):
-    monkeypatch.setenv("TRUEPARSE_JOBS_ENABLED", "false")
-    root = tmp_path / "disabled"
-    monkeypatch.setenv("TRUEPARSE_JOBS_ROOT", str(root))
-    with TestClient(app) as client:
-        assert client.post("/v1/jobs", files={"file": ("x.pdf", b"x")}).status_code == 503
-        assert client.get("/health").status_code == 200
-    assert not root.exists()
-
-
-def wait_for_api_job(client, identifier, timeout=30):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        response = client.get(f"/v1/jobs/{identifier}")
-        assert response.status_code == 200, response.text
-        job = response.json()
-        if job["state"] in ("succeeded", "failed", "cancelled"):
+def wait_for(store, job_id, states=TERMINAL):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        job = store.get(job_id)
+        if job["state"] in states:
             return job
-        time.sleep(0.02)
-    pytest.fail("Managed API worker did not finish")
+        time.sleep(0.03)
+    raise AssertionError(f"Timed out waiting for {job_id}: {store.get(job_id)}")
 
 
-def test_api_processes_jobs_and_batches_by_default(tmp_path, monkeypatch, sample_pdf_path):
-    monkeypatch.delenv("TRUEPARSE_JOBS_ENABLED", raising=False)
-    monkeypatch.setenv("TRUEPARSE_JOBS_ROOT", str(tmp_path / "managed"))
-    before = {p.pid for p in multiprocessing.active_children()}
-    with TestClient(app) as client:
-        thread = app.state.job_thread
-        assert thread.is_alive()
-        response = client.post(
-            "/v1/jobs",
-            files={"file": ("report.pdf", sample_pdf_path.read_bytes())},
-            data={"options": '{"formats":["text"],"ocr":"never"}'},
-        )
-        assert response.status_code == 202, response.text
-        job = wait_for_api_job(client, response.json()["job_id"])
-        assert job["state"] == "succeeded"
-        assert "Revenue" in client.get(job["result_url"]).json()["data"]["text"]
-        response = client.post(
-            "/v1/batches",
-            files=[("files", ("same.pdf", sample_pdf_path.read_bytes())), ("files", ("same.pdf", b"bad"))],
-            data={"options": '{"formats":["text"],"ocr":"never"}'},
-        )
-        assert response.status_code == 202, response.text
-        batch = response.json()
-        outcomes = [wait_for_api_job(client, job["job_id"]) for job in batch["jobs"]]
-        assert [job["state"] for job in outcomes] == ["succeeded", "failed"]
-        assert client.get(batch["status_url"]).json()["state"] == "mixed"
-    assert not thread.is_alive()
-    assert app.state.job_worker is None
-    assert {p.pid for p in multiprocessing.active_children()} <= before
-
-
-def _blocked_parse(_connection, _source, _filename, _payload):
-    time.sleep(60)
-
-
-def test_api_shutdown_cleans_processes_and_restart_recovers(tmp_path, monkeypatch, sample_pdf_path):
-    from trueparse.runtime.task import ParseTask
-
-    monkeypatch.setenv("TRUEPARSE_JOBS_ROOT", str(tmp_path / "recovery"))
-    monkeypatch.delenv("TRUEPARSE_JOBS_ENABLED", raising=False)
-    before = {p.pid for p in multiprocessing.active_children()}
-    with monkeypatch.context() as patch:
-        patch.setattr(JobWorker, "tick", lambda self: None)
-        patch.setattr("trueparse.runtime.task._child", _blocked_parse)
-        with TestClient(app):
-            worker = app.state.job_worker
-            identifier = admit(worker.store, [sample_pdf_path.read_bytes()])
-            claim = worker.store.claim()
-            task = ParseTask(
-                worker.store.storage.path("inputs", identifier),
-                claim["filename"],
-                ParseRequest.model_validate_json(claim["options"]),
-            )
-            with worker.lock:
-                worker.active[identifier] = (claim["token"], task)
-        assert task.closed
-        assert worker.store.get(identifier).state == "queued"
-    assert {p.pid for p in multiprocessing.active_children()} <= before
-    with TestClient(app) as client:
-        job = wait_for_api_job(client, identifier)
-        assert job["state"] == "succeeded"
-        assert job["attempt"] == 2
-
-
-def test_stopped_managed_worker_rejects_submissions(api):
-    worker = api.app.state.job_worker
-    worker.stop.set()
-    api.app.state.job_thread.join(timeout=5)
-    response = api.post("/v1/jobs", files={"file": ("x.pdf", b"x")})
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "WORKER_UNAVAILABLE"
-    assert api.get("/health").status_code == 503
-
-
-def test_admission_idempotency_and_atomic_capacity(store):
-    first = admit(store, [b"pdf"], key="same")
-    assert admit(store, [b"pdf"], key="same") == first
-    with pytest.raises(JobServiceError) as error:
-        admit(store, [b"changed"], key="same")
-    assert error.value.status == 409
-    store.settings.queue_capacity = 2
-    with pytest.raises(JobServiceError) as error:
-        admit(store, [b"a", b"b"], batch=True)
-    assert error.value.status == 429
-    with store.connection() as db:
-        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
-        assert db.execute("SELECT COUNT(*) FROM batches").fetchone()[0] == 0
-    assert list(store.storage.path("inputs", first).parent.iterdir()) == [store.storage.path("inputs", first)]
-
-
-@pytest.mark.parametrize("max_attempts", [1, 2])
-def test_heartbeat_fault_logs_and_recovers_as_interruption(store, monkeypatch, caplog, max_attempts):
-    store.settings.max_attempts = max_attempts
-    identifier = admit(store, [b"pdf"])
-    claim = store.claim()
-    task = Mock(progress=JobProgress())
-
-    def heartbeat_fault(*args):
-        worker.heartbeat_stop.set()
-        raise sqlite3.OperationalError("injected heartbeat fault")
-
-    monkeypatch.setattr(store, "heartbeat", heartbeat_fault)
-    worker = JobWorker(store)
-    with worker.lock:
-        worker.active[identifier] = (claim["token"], task)
-    try:
-        worker.heartbeat_thread.join(timeout=2)
-        assert not worker.heartbeat_thread.is_alive()
-        worker.stop.set()
-        worker.tick()
-        store.maintain(force=True)
-        task.close.assert_called_once()
-        job = store.get(identifier)
-        assert job.state == ("failed" if max_attempts == 1 else "queued")
-        assert job.error is None or job.error.code == "WORKER_INTERRUPTED"
-        assert "injected heartbeat fault" in caplog.text
-        assert identifier in caplog.text
-    finally:
-        worker.close()
-
-
-def test_worker_shutdown_closes_all_tasks_when_store_fails(store, monkeypatch, caplog):
-    identifiers = [admit(store, [b"pdf"]) for _ in range(2)]
-    claims = [store.claim(), store.claim()]
-    tasks = [Mock(progress=JobProgress()) for _ in claims]
-    worker = JobWorker(store)
-    with worker.lock:
-        worker.active.update(
-            {
-                identifier: (claim["token"], task)
-                for identifier, claim, task in zip(identifiers, claims, tasks, strict=True)
-            }
-        )
-
-    def unavailable(*args, **kwargs):
-        raise sqlite3.OperationalError("injected shutdown fault")
-
-    monkeypatch.setattr(store, "interrupt", unavailable)
-    monkeypatch.setattr(store, "maintain", unavailable)
-    try:
-        worker.close()
-        assert all(task.close.called for task in tasks)
-        assert not worker.active
-        assert not worker.heartbeat_thread.is_alive()
-        assert "injected shutdown fault" in caplog.text
-    finally:
-        worker.heartbeat_stop.set()
-        worker.heartbeat_thread.join(timeout=2)
-
-
-def test_stale_heartbeat_does_not_stop_replacement_attempt(store, monkeypatch):
-    identifier = admit(store, [b"pdf"])
-    first = store.claim()
-    original = Mock(progress=JobProgress())
-    replacement = Mock(progress=JobProgress())
-
-    def stale_heartbeat(*args):
-        store.interrupt(identifier, first["token"])
-        store.maintain(force=True)
-        second = store.claim()
-        with worker.lock:
-            worker.active[identifier] = (second["token"], replacement)
-        worker.heartbeat_stop.set()
-        return False
-
-    monkeypatch.setattr(store, "heartbeat", stale_heartbeat)
-    worker = JobWorker(store)
-    with worker.lock:
-        worker.active[identifier] = (first["token"], original)
-    try:
-        worker.heartbeat_thread.join(timeout=2)
-        assert not worker.heartbeat_thread.is_alive()
-        assert identifier not in worker.lost
-    finally:
-        worker.close()
-
-
-def test_disk_reservations_and_publication_capacity(tmp_path):
-    store = JobStore(JobSettings(root=tmp_path, max_upload_bytes=100, disk_quota_bytes=150))
-    stage = store.begin_stage()
-    with pytest.raises(JobServiceError) as error:
-        store.begin_stage()
-    assert error.value.status == 507
-    store.discard_stage(stage)
-    identifier = admit(store, [b"a"])
-    assert store.claim() is None
-    assert store.get(identifier).error.code == "JOB_STORAGE_FULL"
-
-
-def test_atomic_claim_global_capacity_and_fencing(store):
-    identifiers = [admit(store, [b"a"]) for _ in range(4)]
-    with ThreadPoolExecutor(4) as pool:
-        claims = list(pool.map(lambda _: store.claim(), range(4)))
-    assert len([claim for claim in claims if claim]) == 2
-    assert len({claim["id"] for claim in claims if claim}) == 2
-    claim = next(claim for claim in claims if claim)
-    assert not store.complete(claim["id"], "stale", error=JobError(code="X", message="bad"))
-    assert store.get(claim["id"]).state == "running"
-    assert all(store.get(identifier).state in ("queued", "running") for identifier in identifiers)
-
-
-def test_restart_recovery_attempt_limit_and_stale_completion(store):
-    now = [100.0]
-    store.clock = lambda: now[0]
-    identifier = admit(store, [b"a"])
-    first = store.claim()
-    now[0] += 2
-    store.maintain()
-    second = store.claim()
-    assert second["id"] == identifier and second["token"] != first["token"]
-    assert not store.complete(identifier, first["token"], error=JobError(code="X", message="stale"))
-    now[0] += 2
-    store.maintain()
-    assert store.get(identifier).state == "failed"
-    assert store.get(identifier).attempt == 2
-    assert store.get(identifier).error.code == "WORKER_INTERRUPTED"
-
-
-def test_cancellation_fences_success_and_scrubs_options(store, sample_pdf_path):
-    queued = admit(store, [b"a"], password="test-secret")
-    assert store.cancel(queued).state == "cancelled"
-    assert store.cancel(queued).state == "cancelled"
-    running = admit(store, [sample_pdf_path.read_bytes()])
-    claim = store.claim()
-    assert store.cancel(running).state == "cancelling"
-    result = parse(sample_pdf_path, formats=["text"], ocr="never")
-    assert store.complete(running, claim["token"], result=result)
-    assert store.get(running).state == "cancelled"
-    with store.connection() as db:
-        assert all(row[0] is None for row in db.execute("SELECT options FROM jobs"))
-    assert not list((store.storage.root / "inputs").iterdir())
-    assert not list((store.storage.root / "results").iterdir())
-
-
-def test_retention_and_orphan_reconciliation(store, sample_pdf_path):
-    now = [100.0]
-    store.clock = lambda: now[0]
-    identifier = admit(store, [sample_pdf_path.read_bytes()])
-    claim = store.claim()
-    result = parse(sample_pdf_path, formats=["text"], ocr="never")
-    assert store.complete(identifier, claim["token"], result=result)
-    assert json.loads(store.result(identifier))["data"]["text"] == result.text
-    store.storage.path("results", "orphan").write_bytes(b"bad")
-    now[0] += store.settings.retention_seconds + 1
-    store.maintain()
-    assert store.get(identifier).state == "expired"
-    with pytest.raises(JobServiceError) as error:
-        store.result(identifier)
-    assert error.value.status == 410
-    assert not list((store.storage.root / "results").iterdir())
-    now[0] += store.settings.tombstone_seconds + 1
-    store.maintain()
-    with pytest.raises(JobServiceError) as error:
-        store.get(identifier)
-    assert error.value.status == 404
-
-
-def test_batch_isolation_order_and_pagination(store, sample_pdf_path):
-    batch_id = admit(store, [sample_pdf_path.read_bytes(), b"bad PDF"], batch=True)
-    batch = store.batch(batch_id, limit=1)
-    assert batch.total == 2 and batch.next_cursor == 1
-    second = store.batch(batch_id, cursor=1, limit=1)
-    assert second.jobs[0].input_index == 1 and second.next_cursor is None
-    worker = JobWorker(store)
-    try:
-        jobs = drive(worker, [batch.jobs[0].job_id, second.jobs[0].job_id])
-        assert [job.state for job in jobs] == ["succeeded", "failed"]
-        assert store.batch(batch_id).state == "mixed"
-    finally:
-        worker.close()
-
-
-def test_worker_deadline_shutdown_and_process_cleanup(store, sample_pdf_path):
-    identifier = admit(store, [sample_pdf_path.read_bytes()])
-    with store.transaction() as db:
-        options = json.loads(db.execute("SELECT options FROM jobs WHERE id=?", (identifier,)).fetchone()[0])
-        options["timeout_seconds"] = 0.001
-        db.execute("UPDATE jobs SET options=? WHERE id=?", (json.dumps(options), identifier))
-    before = {p.pid for p in multiprocessing.active_children()}
-    worker = JobWorker(store)
-    try:
-        assert drive(worker, [identifier])[0].error.code == "PARSE_TIMEOUT"
-        other = admit(store, [sample_pdf_path.read_bytes()])
-        worker.tick()
-        worker.close()
-        assert store.get(other).state == "queued"
-    finally:
-        worker.close()
-    assert {p.pid for p in multiprocessing.active_children()} <= before
-
-
-@pytest.fixture
-def api(tmp_path, monkeypatch):
-    monkeypatch.setenv("TRUEPARSE_JOBS_ENABLED", "true")
-    monkeypatch.setenv("TRUEPARSE_JOBS_ROOT", str(tmp_path / "api-jobs"))
-    monkeypatch.setenv("TRUEPARSE_JOBS_MAX_UPLOAD_BYTES", str(1024**2))
-    monkeypatch.delenv("TRUEPARSE_API_KEY", raising=False)
-    monkeypatch.setattr(JobWorker, "tick", lambda self: None)
-    with TestClient(app) as client:
-        yield client
-
-
-def test_api_admission_status_results_and_cancel(api, sample_pdf_path):
-    response = api.post(
-        "/v1/jobs",
-        files={"file": ("report.pdf", sample_pdf_path.read_bytes())},
-        data={"options": '{"formats":["text"],"ocr":"never"}'},
-        headers={"Idempotency-Key": "one"},
+def test_durable_batch_independent_failures(tmp_path, pdf_bytes):
+    store = JobStore(tmp_path)
+    batch = store.submit(
+        [("good.pdf", pdf_bytes), ("bad.pdf", b"%PDF-broken")], ParseConfig(), batch=True
     )
-    assert response.status_code == 202, response.text
-    job = response.json()
-    assert api.get(job["result_url"]).status_code == 409
-    assert api.get(job["status_url"]).json()["state"] == "queued"
-    assert api.post(job["status_url"] + "/cancel").json()["state"] == "cancelled"
-    assert api.get("/v1/jobs/missing").status_code == 404
-    assert api.get("/v1/batches/missing").status_code == 404
+    store = JobStore(tmp_path)
+    worker = JobWorker(store)
+    worker.start()
+    try:
+        results = [wait_for(store, job["id"]) for job in batch["jobs"]]
+        assert {job["state"] for job in results} == {"succeeded", "failed"}
+        assert store.batch(batch["id"])["state"] == "partial"
+        good = next(job for job in results if job["state"] == "succeeded")
+        assert "Revenue" in store.result(good["id"])["pages"][0]["blocks"][0]["raw_text"]
+    finally:
+        worker.stop()
 
 
-def test_api_batch_shared_options_and_bad_intake_cleanup(api, sample_pdf_path):
-    response = api.post(
-        "/v1/batches",
-        files=[("files", ("same.pdf", sample_pdf_path.read_bytes())), ("files", ("same.pdf", b"bad"))],
-        data={"options": '{"formats":["text"],"ocr":"never"}'},
-    )
-    assert response.status_code == 202, response.text
-    batch = response.json()
-    assert [job["input_index"] for job in batch["jobs"]] == [0, 1]
-    assert api.post(batch["status_url"] + "/cancel").json()["state"] == "cancelled"
-    assert (
-        api.post(
-            "/v1/jobs", files={"file": ("bad.pdf", b"x")}, data={"options": '{"images":"path"}'}
-        ).status_code
-        == 422
-    )
-    assert (
-        api.post(
-            "/v1/jobs",
-            files={"file": ("bad.pdf", b"x")},
-            data={"options": '{"limits":{"max_nodes":99999999}}'},
-        ).status_code
-        == 422
-    )
-    assert (
-        api.post(
-            "/v1/jobs", content=b"truncated", headers={"Content-Type": "multipart/form-data; boundary=foo"}
-        ).status_code
-        == 422
-    )
-    assert api.post("/v1/jobs", files={"wrong": ("bad.pdf", b"x")}).status_code == 422
-    assert not list((api.app.state.job_worker.store.storage.root / "staging").iterdir())
+def test_batch_validation_is_atomic(tmp_path, pdf_bytes):
+    store = JobStore(tmp_path)
+    with pytest.raises(InputError):
+        store.submit([("ok", pdf_bytes), ("bad", b"not-pdf")], ParseConfig(), batch=True)
+    with store.connect() as db:
+        assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 0
+
+
+def test_worker_reuses_process_and_stops_it(tmp_path, pdf_bytes):
+    store = JobStore(tmp_path)
+    worker = JobWorker(store)
+    worker.start()
+    try:
+        first = store.submit([("one", pdf_bytes)], ParseConfig())
+        assert wait_for(store, first["id"])["state"] == "succeeded"
+        child = worker.child
+        second = store.submit([("two", pdf_bytes)], ParseConfig())
+        assert wait_for(store, second["id"])["state"] == "succeeded"
+        assert worker.child.pid == child.pid
+    finally:
+        worker.stop()
+    assert child.poll() is not None
+
+
+def test_worker_memory_limit_terminates_process(tmp_path, pdf_bytes):
+    store = JobStore(tmp_path)
+    job = store.submit([("test", pdf_bytes)], ParseConfig())
+    worker = JobWorker(store, max_memory_mb=1)
+    worker.start()
+    try:
+        assert wait_for(store, job["id"])["error"] == "MEMORY_LIMIT"
+    finally:
+        worker.stop()
+
+
+def test_disabled_queued_model_does_not_run_native(tmp_path, pdf_bytes):
+    store = JobStore(tmp_path, enabled_modes=["glmocr"])
+    job = store.submit([("test", pdf_bytes)], ParseConfig(), mode="glmocr")
+    reopened = JobStore(tmp_path)
+    worker = JobWorker(reopened)
+    worker.start()
+    try:
+        result = wait_for(reopened, job["id"])
+        assert result["state"] == "failed"
+        assert result["error"] == "MODE_DISABLED"
+    finally:
+        worker.stop()
 
 
 @pytest.mark.parametrize(
-    "method,path",
+    "setting",
     [
-        ("post", "/v1/jobs"),
-        ("get", "/v1/jobs/a"),
-        ("get", "/v1/jobs/a/result"),
-        ("post", "/v1/jobs/a/cancel"),
-        ("post", "/v1/batches"),
-        ("get", "/v1/batches/a"),
-        ("post", "/v1/batches/a/cancel"),
+        {"timeout": float("nan")},
+        {"timeout": 0},
+        {"max_memory_mb": float("inf")},
+        {"max_memory_mb": -1},
     ],
 )
-def test_all_job_routes_require_auth(api, monkeypatch, method, path):
-    monkeypatch.setenv("TRUEPARSE_API_KEY", "secret")
-    assert getattr(api, method)(path).status_code == 401
+def test_worker_rejects_unbounded_or_invalid_limits(tmp_path, setting):
+    with pytest.raises(ValueError):
+        JobWorker(JobStore(tmp_path), **setting)
 
 
-@pytest.mark.parametrize("ordered", [True, False])
-def test_local_many_isolated_outcomes_and_cleanup(sample_pdf_path, ordered):
-    before = {p.pid for p in multiprocessing.active_children()}
-    outcomes = list(
-        parse_many(
-            [sample_pdf_path, b"invalid"], max_workers=2, ordered=ordered, formats=["text"], ocr="never"
+def test_orphan_watchdog_exits_when_parent_identity_is_wrong(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from trueparse.worker import watch_parent; watch_parent()",
+            str(tmp_path),
+            str(os.getpid()),
+            "0",
+        ],
+        timeout=10,
+    )
+    assert result.returncode == 1
+
+
+def test_legacy_job_mode_migration(tmp_path):
+    import json
+    import sqlite3
+
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        db.execute(
+            "CREATE TABLE jobs(id TEXT PRIMARY KEY, batch_id TEXT, name TEXT, state TEXT, options TEXT, created REAL, attempt INTEGER DEFAULT 0,error TEXT,result TEXT)"
         )
-    )
-    assert sorted(o.input_index for o in outcomes) == [0, 1]
-    by_index = {o.input_index: o for o in outcomes}
-    assert by_index[0].result.status == "completed"
-    assert by_index[1].error is not None
-    assert {p.pid for p in multiprocessing.active_children()} <= before
-
-
-def test_local_many_is_lazy_and_close_stops_workers(sample_pdf_path):
-    consumed = []
-
-    def sources():
-        for i in range(100):
-            consumed.append(i)
-            yield sample_pdf_path
-
-    iterator = parse_many(sources(), max_workers=2, formats=["text"], ocr="never")
-    assert not consumed
-    before = {p.pid for p in multiprocessing.active_children()}
-    with closing(iterator):
-        assert next(iterator).result is not None
-        assert len(consumed) == 2
-    assert {p.pid for p in multiprocessing.active_children()} <= before
-
-
-@pytest.mark.asyncio
-async def test_async_many_close_and_cancellation(sample_pdf_path):
-    before = {p.pid for p in multiprocessing.active_children()}
-    async with aclosing(
-        aparse_many([sample_pdf_path] * 5, max_workers=2, formats=["text"], ocr="never")
-    ) as items:
-        assert (await anext(items)).result is not None
-    items = aparse_many([sample_pdf_path] * 5, max_workers=2, formats=["text"], ocr="never")
-    task = asyncio.create_task(anext(items))
-    await asyncio.sleep(0.02)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    await items.aclose()
-    assert {p.pid for p in multiprocessing.active_children()} <= before
-
-
-def test_failed_publication_and_missing_result_are_explicit(store, sample_pdf_path, monkeypatch):
-    identifier = admit(store, [sample_pdf_path.read_bytes()])
-    claim = store.claim()
-    result = parse(sample_pdf_path, formats=["text"], ocr="never")
-    import trueparse.jobs.store as module
-
-    original = module.os.replace
-
-    def fail(source, target):
-        if "results" in str(target):
-            raise OSError("disk full")
-        return original(source, target)
-
-    monkeypatch.setattr(module.os, "replace", fail)
-    assert store.complete(identifier, claim["token"], result=result)
-    assert store.get(identifier).state == "failed"
-    assert store.get(identifier).error.code == "ASSET_STORAGE_ERROR"
-    assert not list((store.storage.root / "results").iterdir())
-
-
-def test_idempotency_keys_are_atomic_under_concurrent_admission(store):
-    with ThreadPoolExecutor(2) as pool:
-        ids = list(pool.map(lambda _: admit(store, [b"pdf"], key="concurrent"), range(2)))
-    assert ids[0] == ids[1]
-
-
-def test_stale_staging_and_orphans_clean_without_touching_active_upload(store):
-    now = [100.0]
-    store.clock = lambda: now[0]
-    active = store.begin_stage()
-    path = store.storage.path("staging", active) / "0"
-    path.write_bytes(b"active")
-    store.storage.path("inputs", "orphan").write_bytes(b"orphan")
-    store.maintain()
-    assert path.exists()
-    assert not store.storage.path("inputs", "orphan").exists()
-    now[0] += store.settings.staging_seconds + 1
-    store.maintain()
-    assert not path.exists()
-    with pytest.raises(JobServiceError):
-        store.touch_stage(active)
-
-
-def test_oversized_and_duplicate_fields_cleanup(api):
-    assert api.post("/v1/batches", files=[("files", ("a.pdf", b"x" * (1024**2 + 1)))]).status_code == 413
-    assert (
-        api.post("/v1/jobs", files=[("file", ("a.pdf", b"a")), ("file", ("b.pdf", b"b"))]).status_code == 422
-    )
-    assert (
-        api.post("/v1/batches", files=[("files", (f"{i}.pdf", b"x")) for i in range(21)]).status_code == 422
-    )
-    assert (
-        api.post("/v1/jobs", files={"file": ("a.pdf", b"a")}, data={"options": "{" * 16385}).status_code
-        == 422
-    )
-    store = api.app.state.job_worker.store
-    with store.connection() as db:
-        assert db.execute("SELECT COUNT(*) FROM stages").fetchone()[0] == 0
-        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
-
-
-def test_sdk_job_methods_and_error_codes(store, sample_pdf_path):
-    identifier = admit(store, [sample_pdf_path.read_bytes()])
-    status = store.get(identifier)
-    requests = []
-
-    def transport(request):
-        requests.append(request)
-        if request.url.path.endswith("/result"):
-            return httpx.Response(409, json={"error": {"code": "JOB_NOT_READY", "message": "Not ready"}})
-        return httpx.Response(202, json=status.model_dump(mode="json"))
-
-    with TrueParseClient() as client:
-        client._http.close()
-        client._http = httpx.Client(base_url="http://test", transport=httpx.MockTransport(transport))
-        assert client.submit_job(sample_pdf_path, idempotency_key="one").job_id == identifier
-        assert requests[-1].headers["Idempotency-Key"] == "one"
-        assert client.get_job(identifier).state == "queued"
-        assert client.cancel_job(identifier).job_id == identifier
-        with pytest.raises(ParseError) as error:
-            client.get_job_result(identifier)
-        assert error.value.code.value == "JOB_NOT_READY"
-        with pytest.raises(TimeoutError):
-            client.wait_for_job(identifier, poll_interval=0.001, timeout=0.005)
-        with pytest.raises(ValueError):
-            client.get_job("../escape")
-    assert all(request.url.path.startswith("/v1/jobs") for request in requests)
-
-
-@pytest.mark.asyncio
-async def test_async_remote_helpers_return_typed_records(store):
-    identifier = admit(store, [b"a"])
-    status = store.cancel(identifier)
-    with TrueParseClient() as client:
-        client._http.close()
-        client._http = httpx.Client(
-            base_url="http://test",
-            transport=httpx.MockTransport(
-                lambda request: httpx.Response(200, json=status.model_dump(mode="json"))
+        db.execute(
+            "INSERT INTO jobs(id,name,state,options,created) VALUES(?,?,?,?,?)",
+            (
+                "old",
+                "old.pdf",
+                "queued",
+                json.dumps({"backend": "glm-ocr", "model_policy": "allow_vision"}),
+                1,
             ),
         )
-        assert (await client.aget_job(identifier)).state == "cancelled"
-        assert (await client.await_for_job(identifier, timeout=1)).state == "cancelled"
+    job = JobStore(tmp_path).get("old")
+    assert job["mode"] == "glmocr"
+    assert json.loads(job["options"]) == {}
 
 
-def test_job_schemas_match_models():
-    from trueparse.contracts.schema import build_schema
+def test_queued_cancellation_and_recovery(tmp_path, pdf_bytes):
+    store = JobStore(tmp_path)
+    batch = store.submit([("one", pdf_bytes), ("two", pdf_bytes)], ParseConfig(), batch=True)
+    first = store.claim()
+    assert first["attempt"] == 1
+    store.recover()
+    assert store.get(first["id"])["state"] == "queued"
+    store.cancel_batch(batch["id"])
+    assert store.batch(batch["id"])["state"] == "cancelled"
+    assert store.claim() is None
 
-    for name in ("job", "batch", "outcome"):
-        assert get_schema(name) == build_schema(name)
+
+def test_recovery_attempt_budget(tmp_path, pdf_bytes):
+    store = JobStore(tmp_path)
+    job = store.submit([("test", pdf_bytes)], ParseConfig())
+    for _ in range(3):
+        store.claim()
+        store.recover()
+    assert store.get(job["id"])["state"] == "failed"
 
 
-def test_jobs_encrypted_scan_partial_strict_and_blank(store, encrypted_pdf_path, scanned_pdf_path):
-    import pymupdf
-
-    store.settings.max_upload_bytes = max(
-        store.settings.max_upload_bytes, scanned_pdf_path.stat().st_size + 1
-    )
-
-    with pymupdf.open() as pdf:
-        pdf.new_page()
-        blank = pdf.tobytes()
-    identifiers = [
-        admit(store, [encrypted_pdf_path.read_bytes()]),
-        admit(store, [encrypted_pdf_path.read_bytes()], password="s3cret"),
-        admit(store, [scanned_pdf_path.read_bytes()]),
-        admit(store, [scanned_pdf_path.read_bytes()], strict=True),
-        admit(store, [blank]),
-    ]
+def test_running_cancellation(tmp_path, pdf_bytes):
+    store = JobStore(tmp_path)
+    job = store.submit([("test", pdf_bytes)], ParseConfig())
     worker = JobWorker(store)
+    worker.start()
     try:
-        jobs = drive(worker, identifiers, timeout=40)
-        assert jobs[0].error.code == "PDF_PASSWORD_REQUIRED"
-        assert jobs[1].state == "succeeded"
-        assert json.loads(store.result(identifiers[2]))["status"] == "partial"
-        assert jobs[3].error.code == "EXTRACTION_INCOMPLETE"
-        assert jobs[4].state == "succeeded"
+        wait_for(store, job["id"], {"running"})
+        store.cancel(job["id"])
+        assert wait_for(store, job["id"])["state"] == "cancelled"
     finally:
-        worker.close()
+        worker.stop()
+
+
+def test_worker_timeout_and_exclusive_coordinator(tmp_path, pdf_bytes):
+    store = JobStore(tmp_path)
+    job = store.submit([("test", pdf_bytes)], ParseConfig())
+    worker = JobWorker(store, timeout=0.001)
+    worker.start()
+    try:
+        with pytest.raises(RuntimeError):
+            JobWorker(store).start()
+        assert wait_for(store, job["id"])["error"] == "TIMEOUT"
+        worker.timeout = 120
+        recovery = store.submit([("next.pdf", pdf_bytes)], ParseConfig())
+        assert wait_for(store, recovery["id"])["state"] == "succeeded"
+    finally:
+        worker.stop()
+
+
+def test_failed_worker_start_releases_coordinator_lock(tmp_path, monkeypatch):
+    import sqlite3
+
+    store = JobStore(tmp_path)
+    worker = JobWorker(store)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            store, "recover", lambda: (_ for _ in ()).throw(sqlite3.OperationalError("fault"))
+        )
+        with pytest.raises(sqlite3.OperationalError):
+            worker.start()
+    assert worker.lock is None
+    replacement = JobWorker(store)
+    replacement.start()
+    replacement.stop()
+
+
+def test_transient_claim_failure_recovers_without_extra_attempt(tmp_path, pdf_bytes, monkeypatch):
+    import sqlite3
+
+    store = JobStore(tmp_path)
+    job = store.submit([("one", pdf_bytes)], ParseConfig())
+    original = store.claim
+    calls = []
+
+    def claim():
+        calls.append(True)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return original()
+
+    monkeypatch.setattr(store, "claim", claim)
+    worker = JobWorker(store)
+    worker.start()
+    try:
+        completed = wait_for(store, job["id"])
+        assert completed["state"] == "succeeded"
+        assert completed["attempt"] == 1
+    finally:
+        worker.stop()
+
+
+def test_queue_queries_use_indexes_with_retained_history(tmp_path):
+    store = JobStore(tmp_path)
+    with store.connect() as db:
+        db.executemany(
+            "INSERT INTO jobs(id,name,state,options,created,mode) VALUES(?,?,?,?,?,?)",
+            [(f"old{i}", "history.pdf", "succeeded", "{}", i, "native") for i in range(2000)],
+        )
+        plan = " ".join(
+            row[3]
+            for row in db.execute(
+                "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE state='queued' ORDER BY created,id LIMIT 1"
+            )
+        )
+        assert "jobs_state_created" in plan and "TEMP B-TREE" not in plan
+        plan = " ".join(
+            row[3]
+            for row in db.execute(
+                "EXPLAIN QUERY PLAN SELECT * FROM jobs WHERE batch_id=? ORDER BY created,id",
+                ("batch",),
+            )
+        )
+        assert "jobs_batch_created" in plan
+        assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 2000
+
+
+def test_atomic_batch_cancel_preserves_completed_children(tmp_path, pdf_bytes):
+    store = JobStore(tmp_path)
+    batch = store.submit(
+        [("one", pdf_bytes), ("two", pdf_bytes), ("three", pdf_bytes)], ParseConfig(), batch=True
+    )
+    completed = store.claim()
+    store.finish(completed["id"], "succeeded")
+    running = store.claim()
+    result = store.cancel_batch(batch["id"])
+    states = {job["id"]: job["state"] for job in result["jobs"]}
+    assert states[completed["id"]] == "succeeded"
+    assert states[running["id"]] == "cancel_requested"
+    assert list(states.values()).count("cancelled") == 1
+
+
+def test_lockfile_write_failure_closes_file(tmp_path, monkeypatch):
+    import io
+    from pathlib import Path
+
+    store = JobStore(tmp_path)
+
+    class BrokenLock(io.BytesIO):
+        def write(self, data):
+            raise OSError("write failure")
+
+    lock = BrokenLock()
+    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: lock)
+    worker = JobWorker(store)
+    with pytest.raises(OSError, match="write failure"):
+        worker.start()
+    assert lock.closed and worker.lock is None
+
+
+def test_claim_retries_are_bounded(tmp_path, monkeypatch):
+    import sqlite3
+
+    store = JobStore(tmp_path)
+    worker = JobWorker(store)
+    calls = []
+
+    def locked():
+        calls.append(True)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "claim", locked)
+    monkeypatch.setattr(worker.stop_event, "wait", lambda delay: False)
+    with pytest.raises(sqlite3.OperationalError):
+        worker._claim()
+    assert len(calls) == 4

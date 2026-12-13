@@ -1,0 +1,28 @@
+class TrueParseError(Exception):
+    """Base class for failures that can safely be presented without a traceback."""
+
+
+class InputError(TrueParseError):
+    """Invalid input, unsupported encryption, or exceeded input budget."""
+
+
+class QueueFullError(TrueParseError):
+    """Submission would exceed the configured outstanding-job limit."""
+
+
+class IdempotencyConflictError(TrueParseError):
+    """An existing submission key was reused with different input."""
+
+
+class BackendUnavailableError(TrueParseError):
+    """Requested adapter or verified local model assets are unavailable."""
+
+
+class BackendPolicyError(TrueParseError):
+    """Request exceeds the explicitly selected or operator-configured model policy."""
+
+
+class PartialResultError(TrueParseError):
+    def __init__(self, result):
+        super().__init__("Extraction is partial; inspect exception.result for preserved content.")
+        self.result = result
