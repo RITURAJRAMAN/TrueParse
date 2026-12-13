@@ -30,7 +30,8 @@ class JobStore:
         self.max_pending_jobs = max_pending_jobs
         self.enabled_modes = frozenset({"native", *(validate_mode(m) for m in enabled_modes)})
         self.root = Path(root).resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.root.chmod(0o700)
         with self.connect() as db:
             initialize(db)
 
