@@ -12,19 +12,45 @@ from .runtime import ModelProfile
 
 
 def prepare_pipeline_bundle(
-    cache_root, *, name, bundle_version, model_id, license_text, device, offline, download
+    cache_root,
+    *,
+    name,
+    bundle_version,
+    model_id,
+    license_text,
+    device,
+    offline,
+    download,
+    components=None,
+    pinned_files=None,
 ):
     from filelock import FileLock
 
     parent = Path(cache_root).resolve() / name
     target = parent / bundle_version
 
-    def verified():
-        profile = ModelProfile(root=target, device=device)
+    def verified(root=target):
+        profile = ModelProfile(root=root, device=device)
         manifest = profile.inventory()
         if manifest.model_id != model_id:
             raise BackendUnavailableError(f"{name} bundle identity mismatch")
-        manifest.verify(target)
+        inventory = {entry.path: entry.sha256 for entry in manifest.files}
+        if pinned_files and any(
+            inventory.get(path) != digest for path, digest in pinned_files.items()
+        ):
+            raise BackendUnavailableError(f"{name} bundle pinned asset checksum mismatch")
+        manifest.verify(root)
+        if components is not None:
+            if "components.json" not in inventory:
+                raise BackendUnavailableError(f"{name} bundle component provenance is missing")
+            try:
+                recorded = json.loads((root / "components.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise BackendUnavailableError(
+                    f"{name} bundle component provenance is missing or invalid"
+                ) from error
+            if recorded != components:
+                raise BackendUnavailableError(f"{name} bundle component provenance mismatch")
         return profile.bind_inventory(manifest)
 
     if (target / "manifest.json").is_file():
@@ -58,6 +84,6 @@ def prepare_pipeline_bundle(
             model_id=model_id, revision=revision, license=license_text, files=files
         )
         (staging / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
-        manifest.verify(staging)
+        profile = verified(staging)
         os.replace(staging, target)
-        return verified()
+        return ModelProfile(root=target, device=device).bind_inventory(profile.inventory())
