@@ -2,6 +2,13 @@
 
 ## [2.0.0b1] - Unreleased
 
+### Security
+
+- Verify cached model weights against release-pinned hashes, and verify the
+  GLM and Paddle component revision records before using their bundles.
+- Restrict ZeroOCR checkpoint loading to the exact classes required by the
+  supported checkpoint. Reprepare incompatible caches rather than bypassing validation.
+
 ### Added
 
 - Native PDF extraction with source geometry, reading order, and table reconstruction.

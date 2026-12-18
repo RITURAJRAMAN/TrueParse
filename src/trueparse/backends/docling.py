@@ -18,6 +18,18 @@ ENGINE_VERSION = "2.156.0"
 BUNDLE_ID = "docling/standard-pdf-full-ocr"
 
 
+# Weight digests from the reviewed release bundle.
+PINNED_WEIGHTS = {
+    "docling-project--docling-layout-heron/model.safetensors": "00333a43451945aaf89db8ca9c0a17e75d1537c17db60fdb91aa95f4c7929e0c",
+    "docling-project--docling-layout-heron-onnx/model.onnx": "59c81a3a2923042d85034ffc487f8f47e4854117e879aef89b2b9f728fb4922a",
+    "docling-project--docling-models/model_artifacts/tableformer/accurate/tableformer_accurate.safetensors": "2a7d6c924b3cd12fb99a09280ca9c33a89c5d60b93253617d2e088c1a40374d9",
+    "docling-project--docling-models/model_artifacts/tableformer/fast/tableformer_fast.safetensors": "3119563aab5a7c96fda4d621119b63fd8806272b86c30936d15507616422f718",
+    "RapidOcr/ch_ppocr_mobile_v2.0_cls_mobile.pth": "bfe13860824b3365c0c7f7ccfcddc8ff11645c60051739ff18bc9913f60c98e1",
+    "RapidOcr/PP-OCRv6_det_small.pth": "fbdc74c97ea7b770ab22cbdc1bba01a52bdf1975efcf3442057356d622b05d54",
+    "RapidOcr/PP-OCRv6_rec_small.pth": "0107b2ad694ccc9b1db7cf9ed3ffbc93d1795d9e08d9cf823127243a87bce516",
+}
+
+
 def require_docling():
     try:
         installed = version("docling")
@@ -57,6 +69,7 @@ def prepare_bundle(cache_root, *, device, offline):
         device=device,
         offline=offline,
         download=download,
+        pinned_files=PINNED_WEIGHTS,
     )
 
 

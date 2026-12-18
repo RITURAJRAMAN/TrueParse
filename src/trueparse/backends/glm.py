@@ -33,6 +33,13 @@ COMPONENTS = {
 }
 
 
+# Weight digests from the reviewed release bundle.
+PINNED_WEIGHTS = {
+    "layout/model.safetensors": "5ea422c6cc5fe759a47e1357c35639b58173508e025a3131cbe4b6ac59e2b85e",
+    "recognizer/model.safetensors": "a16eb0de98d199293371c560f95f83130d2a2c9612449df16839f08ff9498815",
+}
+
+
 def require_sdk():
     try:
         installed = version("glmocr")
@@ -73,12 +80,14 @@ def prepare_bundle(cache_root, *, device, offline):
     profile = prepare_pipeline_bundle(
         cache_root,
         name="glmocr-pipeline",
+        components=COMPONENTS,
         bundle_version=BUNDLE_VERSION,
         model_id="glmocr/full-sdk-local",
         license_text="Apache-2.0 (SDK/layout); MIT (GLM weights)",
         device=device,
         offline=offline,
         download=download,
+        pinned_files=PINNED_WEIGHTS,
     )
     require_sdk()
     return profile

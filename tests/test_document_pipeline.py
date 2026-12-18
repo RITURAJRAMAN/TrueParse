@@ -82,6 +82,10 @@ def test_prepared_bundle_checks_identity_and_bytes(monkeypatch, tmp_path):
     root = tmp_path / "docling" / ENGINE_VERSION
     root.mkdir(parents=True)
     (root / "model.bin").write_bytes(b"verified fixture")
+    monkeypatch.setattr(
+        "trueparse.backends.docling.PINNED_WEIGHTS",
+        {"model.bin": hashlib.sha256(b"verified fixture").hexdigest()},
+    )
     manifest = ModelManifest(
         model_id=BUNDLE_ID,
         revision="a" * 64,
@@ -94,3 +98,52 @@ def test_prepared_bundle_checks_identity_and_bytes(monkeypatch, tmp_path):
     (root / "model.bin").write_bytes(b"changed")
     with pytest.raises(BackendUnavailableError, match="checksum"):
         prepare_bundle(tmp_path, device="cpu", offline=True)
+
+
+def test_bundle_rejects_self_consistent_but_unpinned_assets(tmp_path):
+    from trueparse.backends.bundles import prepare_pipeline_bundle
+    from trueparse.hashing import sha256_file
+
+    expected = {"recognizer": {"repository": "example/model", "revision": "pinned"}}
+
+    def prepare(*, offline=False):
+        return prepare_pipeline_bundle(
+            tmp_path,
+            name="ocr",
+            bundle_version="1",
+            model_id="fixture",
+            license_text="fixture",
+            device="cpu",
+            offline=offline,
+            download=download,
+            components=expected,
+            pinned_files={"model.bin": pinned},
+        )
+
+    fixture = tmp_path / "fixture.bin"
+    fixture.write_bytes(b"pinned weights")
+    pinned = sha256_file(fixture)
+
+    def download(staging):
+        (staging / "model.bin").write_bytes(fixture.read_bytes())
+        (staging / "components.json").write_text(json.dumps(expected), encoding="utf-8")
+
+    root = prepare().root
+    assert prepare(offline=True).root == root
+    manifest_path = root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    metadata = root / "components.json"
+    metadata.write_text(json.dumps({"recognizer": {"revision": "stale"}}), encoding="utf-8")
+    for entry in manifest["files"]:
+        entry["sha256"] = sha256_file(root / entry["path"])
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(BackendUnavailableError, match="provenance mismatch"):
+        prepare(offline=True)
+
+    metadata.write_text(json.dumps(expected), encoding="utf-8")
+    (root / "model.bin").write_bytes(b"different weights")
+    for entry in manifest["files"]:
+        entry["sha256"] = sha256_file(root / entry["path"])
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(BackendUnavailableError, match="pinned asset checksum"):
+        prepare(offline=True)

@@ -5,6 +5,40 @@ import math
 
 from ..exceptions import BackendUnavailableError
 
+# Exact globals required by the pinned DocLayout-YOLO checkpoint.
+_CHECKPOINT_GLOBALS = {
+    "doclayout_yolo.nn.modules.block.Attention",
+    "doclayout_yolo.nn.modules.block.Bottleneck",
+    "doclayout_yolo.nn.modules.block.C2f",
+    "doclayout_yolo.nn.modules.block.C2fCIB",
+    "doclayout_yolo.nn.modules.block.CIB",
+    "doclayout_yolo.nn.modules.block.DFL",
+    "doclayout_yolo.nn.modules.block.PSA",
+    "doclayout_yolo.nn.modules.block.SCDown",
+    "doclayout_yolo.nn.modules.block.SPPF",
+    "doclayout_yolo.nn.modules.conv.Concat",
+    "doclayout_yolo.nn.modules.conv.Conv",
+    "doclayout_yolo.nn.modules.g2l_crm.DilatedBlock",
+    "doclayout_yolo.nn.modules.g2l_crm.DilatedBottleneck",
+    "doclayout_yolo.nn.modules.g2l_crm.G2L_CRM",
+    "doclayout_yolo.nn.modules.head.v10Detect",
+    "doclayout_yolo.nn.tasks.YOLOv10DetectionModel",
+    "doclayout_yolo.utils.IterableSimpleNamespace",
+    "doclayout_yolo.utils.loss.BboxLoss",
+    "doclayout_yolo.utils.loss.v10DetectLoss",
+    "doclayout_yolo.utils.loss.v8DetectionLoss",
+    "doclayout_yolo.utils.tal.TaskAlignedAssigner",
+    "torch.nn.modules.activation.SiLU",
+    "torch.nn.modules.batchnorm.BatchNorm2d",
+    "torch.nn.modules.container.ModuleList",
+    "torch.nn.modules.container.Sequential",
+    "torch.nn.modules.conv.Conv2d",
+    "torch.nn.modules.linear.Identity",
+    "torch.nn.modules.loss.BCEWithLogitsLoss",
+    "torch.nn.modules.pooling.MaxPool2d",
+    "torch.nn.modules.upsampling.Upsample",
+}
+
 
 class DocLayoutDetector:
     def __init__(self, profile):
@@ -24,28 +58,12 @@ class DocLayoutDetector:
         )
         if self.device == "auto":
             self.device = "cpu"
-        # Legacy detector checkpoints contain model classes. Allow only expected namespaces.
         allowed = []
-        if hasattr(torch.serialization, "get_unsafe_globals_in_checkpoint"):
-            for name in torch.serialization.get_unsafe_globals_in_checkpoint(path):
-                module, symbol = name.rsplit(".", 1)
-                if not (
-                    module.startswith("torch.nn.")
-                    or module.startswith("doclayout_yolo.nn.")
-                    or name
-                    in {
-                        "collections.OrderedDict",
-                        "builtins.set",
-                        "argparse.Namespace",
-                        "doclayout_yolo.utils.IterableSimpleNamespace",
-                        "doclayout_yolo.utils.loss.BboxLoss",
-                        "doclayout_yolo.utils.loss.v8DetectionLoss",
-                        "doclayout_yolo.utils.loss.v10DetectLoss",
-                        "doclayout_yolo.utils.tal.TaskAlignedAssigner",
-                    }
-                ):
-                    raise BackendUnavailableError(f"Unapproved checkpoint class: {name}")
-                allowed.append(getattr(importlib.import_module(module), symbol))
+        for name in torch.serialization.get_unsafe_globals_in_checkpoint(path):
+            if name not in _CHECKPOINT_GLOBALS:
+                raise BackendUnavailableError(f"Unapproved checkpoint class: {name}")
+            module, symbol = name.rsplit(".", 1)
+            allowed.append(getattr(importlib.import_module(module), symbol))
         with torch.serialization.safe_globals(allowed):
             self.model = SingleLabelYOLOv10(str(path))
 

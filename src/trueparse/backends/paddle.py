@@ -30,6 +30,13 @@ COMPONENTS = {
 LOGGER = logging.getLogger(__name__)
 
 
+# Weight digests from the reviewed release bundle.
+PINNED_WEIGHTS = {
+    "layout/model.safetensors": "5ea422c6cc5fe759a47e1357c35639b58173508e025a3131cbe4b6ac59e2b85e",
+    "recognizer/model.safetensors": "85a479d506a11e724e7285d395c551be69f41dbc16b6342d3cacfb189aed71db",
+}
+
+
 def require_sdk():
     for name in ("paddleocr", "paddlex"):
         try:
@@ -71,12 +78,14 @@ def prepare_bundle(cache_root, *, device, offline):
     profile = prepare_pipeline_bundle(
         cache_root,
         name="paddleocr-pipeline",
+        components=COMPONENTS,
         bundle_version=BUNDLE_VERSION,
         model_id="paddleocr/full-vl-1.6",
         license_text="Apache-2.0",
         device=device,
         offline=offline,
         download=download,
+        pinned_files=PINNED_WEIGHTS,
     )
     require_sdk()
     return profile

@@ -44,6 +44,21 @@ def test_restricted_loader_does_not_use_upstream_unrestricted_load(tmp_path, mon
     assert calls == [{"map_location": "cpu", "weights_only": True}]
 
 
+def test_detector_rejects_unlisted_class_in_known_namespace(tmp_path, monkeypatch):
+    from trueparse.backends.inference import DocLayoutDetector
+    from trueparse.backends.runtime import ModelProfile
+    from trueparse.exceptions import BackendUnavailableError
+
+    (tmp_path / "fixture.pt").touch()
+    monkeypatch.setattr(
+        torch.serialization,
+        "get_unsafe_globals_in_checkpoint",
+        lambda path: ["torch.nn.modules.activation.ReLU"],
+    )
+    with pytest.raises(BackendUnavailableError, match="Unapproved checkpoint class"):
+        DocLayoutDetector(ModelProfile(root=tmp_path, checkpoint="fixture.pt"))
+
+
 def test_detector_failure_does_not_mutate_global_environment(tmp_path, monkeypatch):
     import os
 
