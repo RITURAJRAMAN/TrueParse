@@ -81,11 +81,11 @@ def export_elements(page, spec):
 
 
 def escape_markdown(text):
-    return (
-        re.sub(r"([\\`*_{}\[\]()#+.!|>~-])", r"\\\1", text)
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-    )
+    text = re.sub(r"&(?!\s)(?=(?:#[0-9]+|#x[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);)", "&amp;", text)
+    text = re.sub(r"([\\`*_{}\[\]()#+!|>~])", r"\\\1", text)
+    text = re.sub(r"(?m)^(\s*\d+)\.(?=\s|$)", r"\1\\.", text)
+    text = re.sub(r"(?m)^(\s*)-(?=\s|$)", r"\1\\-", text)
+    return text.replace("<", "&lt;")
 
 
 def table_markdown(table):

@@ -32,6 +32,7 @@ class ParseConfig(BaseModel):
     render_max_pixels: int = Field(default=8_000_000, ge=10000, le=16_000_000)
     image_assets: Literal["off", "metadata", "embedded"] = "metadata"
     auto_ocr_max_pages: int = Field(default=DEFAULT_AUTO_OCR_MAX_PAGES, ge=0, le=100)
+    docling_language: Literal["en", "ch"] = "en"
 
     def validate_for_mode(self, mode: Mode) -> None:
         validate_mode(mode)

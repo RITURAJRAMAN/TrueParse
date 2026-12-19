@@ -92,5 +92,5 @@ class ParseResult:
         except ExportError:
             raise
         except OSError as error:
-            raise ExportError("Could not write the requested export.") from error
+            raise ExportError(f"Could not write the requested export: {error}") from error
         return target

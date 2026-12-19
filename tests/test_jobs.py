@@ -59,6 +59,39 @@ def test_worker_reuses_process_and_stops_it(tmp_path, pdf_bytes):
     assert child.poll() is not None
 
 
+def test_worker_start_failure_retries_once(tmp_path, pdf_bytes, monkeypatch):
+    store = JobStore(tmp_path)
+    job = store.submit([("report.pdf", pdf_bytes)], ParseConfig())
+    worker = JobWorker(store)
+    original = worker._ensure_child
+    attempts = []
+
+    def start():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise OSError("fixture")
+        original()
+
+    monkeypatch.setattr(worker, "_ensure_child", start)
+    worker.start()
+    try:
+        result = wait_for(store, job["id"])
+        assert result["state"] == "succeeded"
+        assert result["attempt"] == 2
+    finally:
+        worker.stop()
+
+
+def test_worker_failure_retry_respects_cancellation(tmp_path, pdf_bytes):
+    store = JobStore(tmp_path)
+    job = store.submit([("report.pdf", pdf_bytes)], ParseConfig())
+    claimed = store.claim()
+    store.cancel(job["id"])
+    assert not store.retry_worker_failure(job["id"], claimed["attempt"], "WORKER_FAILED")
+    store.finish(job["id"], "failed", "WORKER_FAILED", attempt=claimed["attempt"])
+    assert store.get(job["id"])["state"] == "cancelled"
+
+
 def test_worker_memory_limit_terminates_process(tmp_path, pdf_bytes):
     store = JobStore(tmp_path)
     job = store.submit([("test", pdf_bytes)], ParseConfig())

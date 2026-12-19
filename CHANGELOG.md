@@ -31,6 +31,14 @@
   signed numeric literals in CSV.
 - Remove unpublished files before retrying interrupted jobs. Keep incomplete
   expiration pending and release the database write lock before reading results.
+- Use a pinned ONNX RapidOCR bundle for Docling, preserve existing PDF text,
+  and report missing numeric tokens compared with the native text layer.
+- Separate aligned numeric columns in borderless tables and keep ambiguous
+  candidates as source text.
+- Retry one interrupted worker attempt when cleanup succeeds, retaining a
+  sanitized error type and process exit code for diagnosis.
+- Add portable native table IDs, a writable detector configuration directory,
+  and a `--no-xet` model preparation option.
 
 ### Breaking changes from 0.1.x
 

@@ -36,6 +36,14 @@ mode="paddleocr")` after installing the Paddle extra. Native uses no weights.
 Model presets download their weights on first use; use `trueparse prepare MODE`
 and then `Parser(offline=True)` for a prepared offline cache.
 
+Docling uses pinned RapidOCR ONNX models and preserves usable PDF
+text layers. Run `trueparse prepare docling` again after upgrading from a
+Torch-based bundle. Docling can omit content such as chart labels, so inspect
+its page issues and compare output with native extraction for critical data.
+Use `trueparse prepare MODE --no-xet` to switch Hugging Face downloads to
+standard HTTPS. Authentication can be configured with the `HF_TOKEN`
+environment variable or Hugging Face CLI login.
+
 `mode="auto"` starts with native extraction. It attempts OCR on failed pages,
 pages with unmapped glyphs, and image or graphics pages with little native text.
 It only uses a locally prepared Docling bundle. Prepare it with
@@ -65,6 +73,7 @@ Unknown fields are rejected; the HTTP server can impose stricter limits.
 | `render_max_pixels` | 8,000,000 | Pixel budget for model paths that render pages directly |
 | `image_assets` | `metadata` | `off`, `metadata`, or `embedded` |
 | `auto_ocr_max_pages` | 8 | Maximum page-level OCR attempts per automatic parse. Use 0 for native analysis only |
+| `docling_language` | `en` | RapidOCR language for Docling and automatic OCR. Supports `en` and `ch` |
 
 Review page issues on partial results. In strict local mode, catch
 `trueparse.exceptions.PartialResultError` and inspect its `result`.

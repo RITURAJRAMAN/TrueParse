@@ -62,7 +62,7 @@ def benchmark(source, mode, pages, cache, truth):
 
 
 def compare(previous, current):
-    default = {"auto_ocr_max_pages": DEFAULT_AUTO_OCR_MAX_PAGES}
+    default = {"auto_ocr_max_pages": DEFAULT_AUTO_OCR_MAX_PAGES, "docling_language": "en"}
     if {**default, **upgrade_saved_options(previous["config"])} != {
         **default,
         **upgrade_saved_options(current["config"]),

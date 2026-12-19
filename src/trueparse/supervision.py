@@ -140,6 +140,7 @@ class JobWorker:
         self._terminate()
         self.scratch = tempfile.TemporaryDirectory(prefix=".worker-", dir=self.store.root)
         env = {**os.environ, **dict.fromkeys(TEMP_KEYS, self.scratch.name)}
+        env["TRUEPARSE_WORKER_SCRATCH"] = self.scratch.name
         self.child = subprocess.Popen(
             [
                 sys.executable,
@@ -279,15 +280,30 @@ class JobWorker:
                     if completed["state"] == "failed":
                         self._terminate()
                         self._discard_unpublished(job)
-                except Exception:
+                except Exception as error:
+                    exit_code = self.child.poll() if self.child is not None else None
                     self._terminate()
+                    cleanup_succeeded = True
                     try:
                         self._discard_unpublished(job)
                     except OSError:
+                        cleanup_succeeded = False
                         LOGGER.exception(
                             "Unable to remove unpublished artifacts for job %s", job["id"]
                         )
-                    self.store.finish(job["id"], "failed", "WORKER_FAILED", attempt=job["attempt"])
+                    diagnostic = f"WORKER_FAILED:{type(error).__name__}"
+                    if exit_code is not None:
+                        diagnostic += f":exit={exit_code}"
+                    LOGGER.warning(
+                        "Worker failure for job %s attempt %s (%s)",
+                        job["id"],
+                        job["attempt"],
+                        diagnostic,
+                    )
+                    if not cleanup_succeeded or not self.store.retry_worker_failure(
+                        job["id"], job["attempt"], diagnostic
+                    ):
+                        self.store.finish(job["id"], "failed", diagnostic, attempt=job["attempt"])
         except sqlite3.OperationalError:
             LOGGER.error("Coordinator stopped: job database unavailable after bounded retry")
         finally:

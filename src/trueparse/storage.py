@@ -1,8 +1,10 @@
 """Bounded job artifacts and crash-resumable expiration."""
 
+import os
 import re
 import stat
 import time
+import uuid
 from pathlib import Path
 
 from .exceptions import StorageLimitError
@@ -40,6 +42,124 @@ def result_path(root, job_id, name):
     if not RESULT_NAME.fullmatch(name):
         raise OSError("Invalid managed result name.")
     return checked_path(job_directory(root, job_id) / name)
+
+
+def open_result(root, job_id, name):
+    """Open a validated result and verify the opened file before reading it."""
+    if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
+        raise OSError("Invalid managed job identifier.")
+    if not isinstance(name, str) or not RESULT_NAME.fullmatch(name):
+        raise OSError("Invalid managed result name.")
+    # Reconstruct both components from typed values rather than user-supplied paths.
+    job_component = uuid.UUID(hex=job_id).hex
+    attempt = int(name[len("result-") : -len(".json")])
+    filename = f"result-{attempt}.json"
+    if filename != name:
+        raise OSError("Invalid managed result name.")
+    if os.name == "nt":
+        return _open_windows_result(root, job_component, filename)
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        directory_fd = os.open(
+            job_component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd
+        )
+        try:
+            fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        os.close(root_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("Unsafe managed result.")
+        return os.fdopen(fd, "r", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _open_windows_result(root, job_component, filename):
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.GetFinalPathNameByHandleW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    ]
+    kernel.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    expected = os.path.normcase(os.path.abspath(root / job_component / filename))
+    handle = kernel.CreateFileW(
+        str(root / job_component / filename),
+        0x80000000,
+        0x7,
+        None,
+        3,
+        0x00200000,
+        None,
+    )
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+
+        class AttributeTagInfo(ctypes.Structure):
+            _fields_ = [("attributes", wintypes.DWORD), ("reparse_tag", wintypes.DWORD)]
+
+        kernel.GetFileInformationByHandleEx.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        kernel.GetFileInformationByHandleEx.restype = wintypes.BOOL
+        attributes = AttributeTagInfo()
+        if not kernel.GetFileInformationByHandleEx(
+            handle, 9, ctypes.byref(attributes), ctypes.sizeof(attributes)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if attributes.attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError("Unsafe managed result.")
+        size = kernel.GetFinalPathNameByHandleW(handle, None, 0, 0)
+        if not size:
+            raise ctypes.WinError(ctypes.get_last_error())
+        path = ctypes.create_unicode_buffer(size + 1)
+        if not kernel.GetFinalPathNameByHandleW(handle, path, len(path), 0):
+            raise ctypes.WinError(ctypes.get_last_error())
+        actual = path.value
+        if actual.startswith("\\\\?\\UNC\\"):
+            actual = "\\\\" + actual[8:]
+        elif actual.startswith("\\\\?\\"):
+            actual = actual[4:]
+        if os.path.normcase(actual) != expected:
+            raise OSError("Managed result is outside its expected location.")
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        handle = None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise OSError("Unsafe managed result.")
+            return os.fdopen(fd, "r", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+    finally:
+        if handle is not None:
+            kernel.CloseHandle(handle)
 
 
 def managed_files(directory: Path, *, strict=False):

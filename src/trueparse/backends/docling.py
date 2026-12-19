@@ -7,6 +7,8 @@ line blocks or rejected because OCR differs from a damaged PDF text layer.
 import hashlib
 import io
 import json
+import re
+from collections import Counter
 from importlib.metadata import PackageNotFoundError, version
 
 from ..exceptions import BackendUnavailableError
@@ -18,6 +20,7 @@ from ..status import document_status
 from .bundles import prepare_pipeline_bundle
 
 ENGINE_VERSION = "2.156.0"
+BUNDLE_VERSION = "2.156.0-onnx-en"
 BUNDLE_ID = "docling/standard-pdf-full-ocr"
 
 
@@ -27,9 +30,9 @@ PINNED_WEIGHTS = {
     "docling-project--docling-layout-heron-onnx/model.onnx": "59c81a3a2923042d85034ffc487f8f47e4854117e879aef89b2b9f728fb4922a",
     "docling-project--docling-models/model_artifacts/tableformer/accurate/tableformer_accurate.safetensors": "2a7d6c924b3cd12fb99a09280ca9c33a89c5d60b93253617d2e088c1a40374d9",
     "docling-project--docling-models/model_artifacts/tableformer/fast/tableformer_fast.safetensors": "3119563aab5a7c96fda4d621119b63fd8806272b86c30936d15507616422f718",
-    "RapidOcr/ch_ppocr_mobile_v2.0_cls_mobile.pth": "bfe13860824b3365c0c7f7ccfcddc8ff11645c60051739ff18bc9913f60c98e1",
-    "RapidOcr/PP-OCRv6_det_small.pth": "fbdc74c97ea7b770ab22cbdc1bba01a52bdf1975efcf3442057356d622b05d54",
-    "RapidOcr/PP-OCRv6_rec_small.pth": "0107b2ad694ccc9b1db7cf9ed3ffbc93d1795d9e08d9cf823127243a87bce516",
+    "RapidOcr/ch_ppocr_mobile_v2.0_cls_mobile.onnx": "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
+    "RapidOcr/PP-OCRv6_det_small.onnx": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
+    "RapidOcr/PP-OCRv6_rec_small.onnx": "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884",
 }
 
 
@@ -59,14 +62,14 @@ def prepare_bundle(cache_root, *, device, offline):
             with_code_formula=False,
             with_picture_classifier=False,
             with_rapidocr=True,
-            rapidocr_models=["torch:ch"],
+            rapidocr_models=["onnxruntime:en"],
             progress=True,
         )
 
     return prepare_pipeline_bundle(
         cache_root,
         name="docling",
-        bundle_version=ENGINE_VERSION,
+        bundle_version=BUNDLE_VERSION,
         model_id=BUNDLE_ID,
         license_text="See upstream component licenses; bundle contains multiple models",
         device=device,
@@ -84,7 +87,7 @@ class DoclingRuntime:
         self.options_key = None
 
     def get_converter(self, config):
-        key = (config.tables, config.image_assets)
+        key = (config.tables, config.image_assets, config.docling_language)
         if self.converter is not None and key == self.options_key:
             return self.converter
         if self.converter is not None:
@@ -97,7 +100,10 @@ class DoclingRuntime:
         options.accelerator_options.device = self.profile.device
         options.do_table_structure = config.tables != "off"
         options.ocr_options = RapidOcrOptions(
-            backend="torch", force_full_page_ocr=True, replace_broken_text_layer=True
+            backend="onnxruntime",
+            lang=[config.docling_language],
+            force_full_page_ocr=False,
+            replace_broken_text_layer=False,
         )
         options.generate_picture_images = config.image_assets == "embedded"
         options.images_scale = 2
@@ -187,6 +193,39 @@ class DoclingBackend:
         output_pages = {int(key) for key in payload.get("pages", {})}
         document_issues = []
         page_issues = {number: [] for number in selected}
+        # Compare numeric coverage against the native layer without modifying either output.
+        try:
+            from .native import NativeBackend
+
+            native = NativeBackend(self.config.model_copy(update={"errors": "continue"})).parse(
+                source, page_numbers=selected
+            )
+            number_pattern = re.compile(r"(?<!\w)\d+(?:[.,]\d+)*(?:%|‰)?")
+            for page in native.document.pages:
+                number = page.index + 1
+                if page.status == "failed" or number not in output_pages:
+                    continue
+                native_text = " ".join(word.text for word in page.words if "(cid:" not in word.text)
+                upstream_page = number if contiguous else selected.index(number) + 1
+                upstream_text = result.document.export_to_text(page_no=upstream_page)
+                missing = Counter(number_pattern.findall(native_text)) - Counter(
+                    number_pattern.findall(upstream_text)
+                )
+                if missing:
+                    page_issues[number].append(
+                        Issue(
+                            code="NUMERIC_COVERAGE_GAP",
+                            message=f"{sum(missing.values())} numeric tokens in the native text layer were not found in Docling output. Compare the original document.",
+                            page_index=page.index,
+                        )
+                    )
+        except Exception:
+            document_issues.append(
+                Issue(
+                    code="COVERAGE_AUDIT_UNAVAILABLE",
+                    message="Native numeric coverage could not be compared with Docling output.",
+                )
+            )
         for error in result.errors:
             number = getattr(error, "page_no", None)
             if not contiguous and isinstance(number, int) and 1 <= number <= len(selected):
@@ -246,7 +285,8 @@ class DoclingBackend:
                     "upstream_engine": "docling",
                     "upstream_version": ENGINE_VERSION,
                     "upstream_status": str(result.status),
-                    "ocr_policy": "full_page",
+                    "ocr_policy": "automatic_regions_preserve_text_layer",
+                    "ocr_language": self.config.docling_language,
                     "image_assets": self.config.image_assets,
                     "backend_input_sha256": hashlib.sha256(content).hexdigest(),
                     "config": self.config.model_dump_json(),

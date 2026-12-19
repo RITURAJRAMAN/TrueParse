@@ -76,10 +76,10 @@ def test_prepared_bundle_checks_identity_and_bytes(monkeypatch, tmp_path):
     import hashlib
 
     from trueparse.backends.artifacts import ModelManifest
-    from trueparse.backends.docling import ENGINE_VERSION
+    from trueparse.backends.docling import BUNDLE_VERSION
 
     monkeypatch.setattr("trueparse.backends.docling.require_docling", lambda: None)
-    root = tmp_path / "docling" / ENGINE_VERSION
+    root = tmp_path / "docling" / BUNDLE_VERSION
     root.mkdir(parents=True)
     (root / "model.bin").write_bytes(b"verified fixture")
     monkeypatch.setattr(

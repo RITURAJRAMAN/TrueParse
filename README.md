@@ -79,7 +79,7 @@ with Parser() as parser:
 | Structured JSON | `ExportSpec(view="structured")` | Ordered elements with geometry or the upstream provider document |
 | Text JSON | `ExportSpec(view="text")` | Text in JSON; not a standalone text file |
 
-- Native and ZeroOCR retain schema 0.2 records; Docling, Paddle, and GLM retain provider documents in schema 0.3.
+- All modes emit schema 0.4 records. Docling, Paddle, and GLM retain their provider documents.
 - Native handles embedded text and supported table grids. Use a recognition preset for scans.
 - Complex layouts, borderless tables, unsupported font encodings, and OCR can still produce errors.
 ## CLI

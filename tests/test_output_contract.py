@@ -8,6 +8,14 @@ from pydantic import ValidationError
 from trueparse import ExportSpec, Parser
 
 
+def test_markdown_preserves_literals_without_creating_markup():
+    from trueparse.exporters import escape_markdown
+
+    assert escape_markdown("R&D $61.5 Non-GAAP") == "R&D $61.5 Non-GAAP"
+    assert escape_markdown("&copy; <script>") == "&amp;copy; &lt;script\\>"
+    assert escape_markdown("1. item\n- item") == "1\\. item\n\\- item"
+
+
 @pytest.mark.parametrize("format", ["txt", "xml"])
 def test_unknown_formats_are_rejected(format):
     with pytest.raises(ValidationError):

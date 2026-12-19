@@ -27,7 +27,7 @@ from .limits import (
     MAX_BATCH_DOCUMENTS,
 )
 from .presets import validate_mode
-from .storage import checked_path, expire, managed_files, require_space, result_path
+from .storage import checked_path, expire, managed_files, open_result, require_space
 
 LOGGER = logging.getLogger(__name__)
 
@@ -102,6 +102,8 @@ class JobStore:
             options = config.model_dump(mode="json")
             if options["auto_ocr_max_pages"] == DEFAULT_AUTO_OCR_MAX_PAGES:
                 del options["auto_ocr_max_pages"]
+            if options["docling_language"] == "en":
+                del options["docling_language"]
             fingerprint = hashlib.sha256(
                 json.dumps(
                     {
@@ -282,6 +284,16 @@ class JobStore:
         )
         return claimed
 
+    def retry_worker_failure(self, job_id, attempt, error):
+        """Retry one failed worker attempt while preserving concurrent cancellation."""
+        with self.connect() as db:
+            cursor = db.execute(
+                "UPDATE jobs SET state='queued',error=? "
+                "WHERE id=? AND state='running' AND attempt=? AND attempt < 2",
+                (error, job_id, attempt),
+            )
+            return cursor.rowcount == 1
+
     def finish(self, job_id, state, error=None, result=None, *, attempt=None):
         if state not in TERMINAL:
             raise ValueError("Job completion requires a terminal state.")
@@ -333,8 +345,7 @@ class JobStore:
                     raise ResultExpiredError("Job artifacts have expired.")
                 if job["state"] not in {"succeeded", "partial", "failed"} or not job["result"]:
                     raise ValueError("Result is not available.")
-                path = result_path(self.root, job_id, job["result"])
-                stream = files.enter_context(path.open(encoding="utf-8"))
+                stream = files.enter_context(open_result(self.root, job_id, job["result"]))
             return json.load(stream)
 
 

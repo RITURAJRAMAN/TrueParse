@@ -79,7 +79,14 @@ def prepare_pipeline_bundle(
         staging = parent / f".partial-{bundle_version}"
         check_location(staging)
         staging.mkdir(parents=True, exist_ok=True)
-        download(staging)
+        try:
+            download(staging)
+        except Exception as error:
+            raise BackendUnavailableError(
+                f"Could not prepare {name} bundle. Partial files remain at {staging}; "
+                "retry preparation or remove the partial directory. For Xet issues, "
+                "use trueparse prepare --no-xet."
+            ) from error
         files = [
             {"path": path.relative_to(staging).as_posix(), "sha256": sha256_file(path)}
             for path in sorted(staging.rglob("*"))

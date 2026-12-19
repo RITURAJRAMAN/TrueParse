@@ -100,6 +100,16 @@ def test_markdown_tabs_and_csv_formulas():
     assert next(csv.reader(io.StringIO(result.render(ExportSpec(format="csv")))))[1] == "-123.45"
 
 
+def test_table_id_is_portable_as_export_filename(tmp_path):
+    with Parser() as parser:
+        result = parser.parse(ruled_pdf())
+    table = result.document.pages[0].tables[0]
+    destination = result.export(
+        ExportSpec(format="csv", table_id=table.id), tmp_path / f"{table.id}.csv"
+    )
+    assert destination.is_file()
+
+
 def test_xlsx_preserves_merged_cells_and_literal_values(tmp_path):
     openpyxl = pytest.importorskip("openpyxl")
     with Parser() as parser:

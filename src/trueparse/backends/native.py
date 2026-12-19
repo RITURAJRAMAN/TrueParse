@@ -202,7 +202,7 @@ class NativeBackend:
                                     numeric_evidence,
                                     unit,
                                     (xbase, ybase),
-                                    f"{digest}:p{number - 1}:table{ordinal}",
+                                    f"{digest}_p{number - 1}_table{ordinal}",
                                 )
                                 if table is not None:
                                     if ordinal >= physical_count:

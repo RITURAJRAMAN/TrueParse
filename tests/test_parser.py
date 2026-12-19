@@ -101,7 +101,7 @@ def test_markdown_escapes_source_html():
     markdown = Parser().parse(output.getvalue()).render(ExportSpec(format="markdown"))
     assert "<script>" not in markdown
     assert "&lt;script" in markdown
-    assert "&amp; text" in markdown
+    assert "& text" in markdown
 
 
 @pytest.mark.parametrize("unit", ["invalid", float("nan"), 0])

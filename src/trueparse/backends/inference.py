@@ -2,8 +2,15 @@
 
 import importlib
 import math
+import os
+import tempfile
+from pathlib import Path
+from threading import Lock
 
 from ..exceptions import BackendUnavailableError
+
+_yolo_config = None
+_yolo_config_lock = Lock()
 
 # Exact globals required by the pinned DocLayout-YOLO checkpoint.
 _CHECKPOINT_GLOBALS = {
@@ -42,6 +49,17 @@ _CHECKPOINT_GLOBALS = {
 
 class DocLayoutDetector:
     def __init__(self, profile):
+        global _yolo_config
+        with _yolo_config_lock:
+            if "YOLO_CONFIG_DIR" not in os.environ:
+                worker_scratch = os.environ.get("TRUEPARSE_WORKER_SCRATCH")
+                if worker_scratch:
+                    config_dir = Path(worker_scratch) / "yolo-config"
+                    config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                else:
+                    _yolo_config = tempfile.TemporaryDirectory(prefix="trueparse-yolo-")
+                    config_dir = Path(_yolo_config.name)
+                os.environ["YOLO_CONFIG_DIR"] = str(config_dir)
         import torch
 
         from .doclayout import SingleLabelYOLOv10

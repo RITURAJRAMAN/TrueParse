@@ -28,6 +28,7 @@ def main():
     parse.add_argument("--mode", choices=PARSE_MODES, default="native")
     parse.add_argument("--format", choices=list(EXPORT_MEDIA_TYPES), default="json")
     parse.add_argument("--table-id")
+    parse.add_argument("--docling-language", choices=["en", "ch"], default="en")
     parse.add_argument("--json-view", choices=["layout", "structured", "text"])
     parse.add_argument("--tables", choices=["off", "ruled", "auto"], default="ruled")
     parse.add_argument("--table-headers", choices=["off", "conservative"], default="conservative")
@@ -37,6 +38,9 @@ def main():
     parse.add_argument("--output", type=Path, default=Path("output"))
     prepare = commands.add_parser("prepare", help="Optional model prefetch for offline deployment")
     prepare.add_argument("modes", nargs="+", choices=list(PRESETS))
+    prepare.add_argument(
+        "--no-xet", action="store_true", help="Use HTTPS instead of the Xet transfer backend"
+    )
     commands.add_parser("modes", help="List parsing presets")
     inspect = commands.add_parser("inspect", help="Report a PDF's extraction coverage as JSON")
     inspect.add_argument("file", type=Path)
@@ -98,6 +102,8 @@ def main():
         print(json.dumps(PRESETS, indent=2))
         return
     if args.command == "prepare":
+        if args.no_xet:
+            os.environ["HF_HUB_DISABLE_XET"] = "1"
         try:
             manager = ModelManager(args.cache_dir, device=args.device, offline=args.offline)
             for mode in args.modes:
@@ -152,6 +158,7 @@ def main():
             tables=args.tables,
             table_headers=args.table_headers,
             image_assets=args.image_assets,
+            docling_language=args.docling_language,
         )
     except ValueError as error:
         parser.error(str(error))
@@ -178,3 +185,7 @@ def main():
             if result.document.status != "complete" and code == 0:
                 code = 2
     raise SystemExit(code)
+
+
+if __name__ == "__main__":
+    main()

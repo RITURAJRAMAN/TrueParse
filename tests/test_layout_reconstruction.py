@@ -37,7 +37,9 @@ def test_columns_are_read_in_order_with_heading_paragraphs_and_footer():
         markdown = result.render(ExportSpec(format="markdown"))
         assert "# Quarterly operating review" in markdown
         for column in range(count):
-            phrase = f"Column {column + 1} begins with a continued sentence\\. The final line ends here\\."
+            phrase = (
+                f"Column {column + 1} begins with a continued sentence. The final line ends here."
+            )
             assert phrase in markdown
         assert markdown.index("Column 1") < markdown.index("Column 2") < markdown.index("Footnote")
         assert Counter(

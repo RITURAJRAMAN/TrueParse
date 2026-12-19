@@ -14,6 +14,45 @@ def test_numeric_formats_exclude_identifiers():
         assert not numeric_token(value)
 
 
+def test_borderless_multiple_numeric_columns():
+    stream = io.BytesIO()
+    canvas = Canvas(stream, pagesize=(500, 400))
+    for i, label in enumerate(("Sales", "Costs", "Profit")):
+        y = 260 - i * 18
+        canvas.drawString(25, y, label)
+        for x, value in zip((200, 270, 340), ("100", "200", "300")):
+            canvas.drawRightString(x, y, value)
+    canvas.save()
+    with Parser(ParseConfig(tables="auto")) as parser:
+        page = parser.parse(stream.getvalue()).document.pages[0]
+    assert page.tables[0].column_count == 4
+    assert [cell.display_text for cell in page.tables[0].cells[:4]] == [
+        "Sales",
+        "100",
+        "200",
+        "300",
+    ]
+
+
+def test_borderless_ambiguous_column_never_merges_values():
+    stream = io.BytesIO()
+    canvas = Canvas(stream, pagesize=(500, 400))
+    for i, label in enumerate(("Sales", "Costs", "Profit")):
+        y = 260 - i * 18
+        canvas.drawString(25, y, label)
+        canvas.drawRightString(200, y, "100")
+        canvas.drawRightString(204 if i == 1 else 270, y, "200")
+        canvas.drawRightString(340, y, "300")
+    canvas.save()
+    with Parser(ParseConfig(tables="auto")) as parser:
+        page = parser.parse(stream.getvalue()).document.pages[0]
+    for table in page.tables:
+        assert all(
+            not (any(char.isalpha() for char in cell.display_text) and "100" in cell.display_text)
+            for cell in table.cells
+        )
+
+
 def test_borderless_tables_and_repeated_margins():
     stream = io.BytesIO()
     canvas = Canvas(stream, pagesize=(400, 400))
