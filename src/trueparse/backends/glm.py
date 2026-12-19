@@ -9,7 +9,9 @@ import math
 from importlib.metadata import PackageNotFoundError, version
 
 from ..config import ExportSpec
-from ..exceptions import BackendUnavailableError, InputError
+from ..exceptions import BackendUnavailableError
+from ..exporters import provider_view
+from ..input import open_pdfium, select_pages, validate_pdf
 from ..ir import Document, Issue, Page
 from ..result import ParseResult
 from ..status import document_status
@@ -209,34 +211,16 @@ class GLMBackend:
         )
 
     def parse(self, source, *, page_numbers=None):
-        import pypdfium2 as pdfium
 
         from .docling import DoclingBackend
         from .native import NativeBackend
 
-        if (
-            not isinstance(source, bytes)
-            or len(source) > self.config.max_file_bytes
-            or not source.startswith(b"%PDF-")
-        ):
-            raise InputError("Input must be PDF bytes within max_file_bytes")
+        validate_pdf(source, self.config.max_file_bytes)
         digest = hashlib.sha256(source).hexdigest()
-        try:
-            pdf = pdfium.PdfDocument(source)
-        except Exception as error:
-            raise InputError("Cannot open PDF for document pipeline") from error
+        pdf = open_pdfium(source)
         with pdf:
             count = len(pdf)
-            if count > self.config.max_pages:
-                raise InputError("Document exceeds max_pages")
-            selected = list(range(1, count + 1)) if page_numbers is None else page_numbers
-            if (
-                not selected
-                or any(type(n) is not int or n < 1 or n > count for n in selected)
-                or len(set(selected)) != len(selected)
-            ):
-                raise InputError("page_numbers must contain unique one-based PDF page numbers")
-            selected = sorted(selected)
+            selected = select_pages(count, self.config.max_pages, page_numbers)
             native_error = None
             try:
                 native_result = NativeBackend(
@@ -260,7 +244,6 @@ class GLMBackend:
                     height=0,
                     rotation=0,
                     coordinate_space="provider_defined",
-                    status="partial",
                     issues=[
                         Issue(
                             code="MODEL_COVERAGE_UNVERIFIED",
@@ -317,11 +300,10 @@ class GLMBackend:
                         for failure in failures
                     )
                 except Exception as error:
-                    page.status = "failed"
                     page.issues.append(
                         Issue(
                             code="PAGE_EXTRACTION_FAILED",
-                            message=f"GLM pipeline failed ({type(error).__name__}): {error}",
+                            message=f"GLM pipeline failed ({type(error).__name__}).",
                             page_index=page.index,
                         )
                     )
@@ -329,13 +311,12 @@ class GLMBackend:
                     if native is not None:
                         native.close()
                 primary = Document(
-                    schema_version="0.3.0",
                     provider_schema="glmocr_sdk",
                     provider_document={"sdk_version": SDK_VERSION, "pages": observations},
                     source_sha256=digest,
                     page_count=count,
                     selected_page_numbers=[number],
-                    status=page.status,
+                    status=document_status([page]),
                     extraction_scope="upstream_document",
                     reading_order="provider_defined",
                     pages=[page],
@@ -389,7 +370,7 @@ class GLMBackend:
                         page.issues.append(
                             Issue(
                                 code="FALLBACK_FAILED",
-                                message=f"Local fallback failed ({type(error).__name__}): {error}",
+                                message=f"Local fallback failed ({type(error).__name__}).",
                                 page_index=page.index,
                             )
                         )
@@ -412,7 +393,6 @@ class GLMBackend:
                 )
         return ParseResult(
             Document(
-                schema_version="0.3.0",
                 provider_schema="document_collection",
                 provider_document={"primary_mode": "glmocr", "pages": entries},
                 source_sha256=digest,
@@ -446,19 +426,8 @@ def render_provider(document, spec):
             )
             for page in observations
         )
-    result = {
-        "schema_version": document.schema_version,
-        "view": spec.view,
-        "source_sha256": document.source_sha256,
-        "status": document.status,
-        "page_count": document.page_count,
-        "selected_page_numbers": document.selected_page_numbers,
-        "provider_schema": document.provider_schema,
-        "manifest": document.manifest,
-    }
-    if spec.view == "structured":
-        result.update(document=document.provider_document, omissions=[])
-    else:
+    result = provider_view(document, spec.view)
+    if spec.view == "text":
         from .paddle import _PlainText
 
         text_by_page = {}

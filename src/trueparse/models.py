@@ -42,6 +42,8 @@ class ModelManager:
 
     def prepare(self, mode):
         validate_mode(mode)
+        if mode == "auto":
+            raise ValueError("Prepare docling to provide local OCR for automatic mode.")
         if mode == "native":
             return {}
         if mode == "glmocr":

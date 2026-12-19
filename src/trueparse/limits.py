@@ -1,4 +1,7 @@
-"""Shared server admission defaults; library extraction limits remain in ParseConfig."""
+"""Shared parsing defaults and service admission limits."""
+
+DEFAULT_FILE_BYTES = 32 * 1024 * 1024
+DEFAULT_PAGES = 500
 
 MAX_BATCH_DOCUMENTS = 20
 MAX_BATCH_BYTES = 64 * 1024 * 1024

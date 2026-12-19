@@ -30,6 +30,21 @@ def ruled_pdf(merged=False, *, bold_header=False, bold_body=False, first_row=("M
     return buffer.getvalue()
 
 
+def test_strict_retains_table_after_header_inference_warning(monkeypatch):
+    from trueparse import IssueSeverity
+
+    def inconsistent(*args):
+        raise ValueError("ambiguous header")
+
+    monkeypatch.setattr("trueparse.backends.native.infer_headers", inconsistent)
+    with Parser(ParseConfig(errors="strict")) as parser:
+        result = parser.parse(ruled_pdf())
+    assert result.status == result.document.pages[0].status == "complete"
+    assert result.issues[0].severity == IssueSeverity.WARNING
+    assert result.issues[0].code == "TABLE_HEADERS_UNRESOLVED"
+    assert result.document.pages[0].tables[0].cells[-1].display_text == "(1,234.50)"
+
+
 def test_ruled_cells_provenance_and_exports():
     result = Parser().parse(ruled_pdf())
     page = result.document.pages[0]
@@ -64,6 +79,45 @@ def test_merged_cells_are_preserved_once():
     assert markdown.count("Combined") == 1
 
 
+def test_markdown_tabs_and_csv_formulas():
+    import csv
+
+    with Parser() as parser:
+        result = parser.parse(ruled_pdf())
+    table = result.document.pages[0].tables[0]
+    table.cells[0].raw_text = "One\tTwo"
+    table.cells[1].raw_text = "=1+1"
+    row = next(
+        line
+        for line in result.render(ExportSpec(format="markdown")).splitlines()
+        if "One Two" in line
+    )
+    assert row.count("|") == 3
+    rendered = result.render(ExportSpec(format="csv"))
+    rows = list(csv.reader(io.StringIO(rendered)))
+    assert rows[0] == ["One\tTwo", "'=1+1"]
+    table.cells[1].raw_text = "-123.45"
+    assert next(csv.reader(io.StringIO(result.render(ExportSpec(format="csv")))))[1] == "-123.45"
+
+
+def test_xlsx_preserves_merged_cells_and_literal_values(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    with Parser() as parser:
+        result = parser.parse(ruled_pdf(merged=True))
+    cells = result.document.pages[0].tables[0].cells
+    cells[0].raw_text = "=1+1"
+    cells[1].raw_text = "000123"
+    output = result.export(ExportSpec(format="xlsx"), tmp_path / "tables.xlsx")
+    workbook = openpyxl.load_workbook(output)
+    try:
+        sheet = workbook.active
+        assert str(sheet.merged_cells) == "A1:B1"
+        assert (sheet["A1"].value, sheet["A1"].data_type) == ("=1+1", "s")
+        assert sheet["A2"].value == "000123"
+    finally:
+        workbook.close()
+
+
 def test_table_processing_can_be_disabled():
     result = Parser(ParseConfig(tables="off")).parse(ruled_pdf())
     assert result.document.extraction_scope == "native_text_only"
@@ -79,6 +133,7 @@ def test_table_reuses_verified_letter_joins_without_crossing_cell_boundaries():
     from types import SimpleNamespace
 
     from trueparse.ir import GlyphJoin, Page, TextBlock, Word
+    from trueparse.reconstruction.numbers import numeric_context
     from trueparse.reconstruction.tables import reconstruct_table
 
     words = [
@@ -130,7 +185,7 @@ def test_table_reuses_verified_letter_joins_without_crossing_cell_boundaries():
         native_words,
         [],
         [],
-        ({}, []),
+        numeric_context([]),
         1,
         (0, 0),
         "table",

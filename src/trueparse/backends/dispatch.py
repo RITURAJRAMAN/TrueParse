@@ -4,6 +4,17 @@ from ..presets import PRESETS
 
 
 def build_backend(mode, config, manager, cache):
+    if mode == "auto":
+        from ..models import ModelManager
+        from .automatic import AutomaticBackend
+
+        def load_ocr(ocr_config):
+            local = ModelManager(manager.cache_dir, device=manager.device, offline=True)
+            backend, _, profiles = build_backend("docling", ocr_config, local, cache)
+            return backend, profiles
+
+        backend = AutomaticBackend(config, load_ocr)
+        return backend, "native_docling_router", backend.profiles
     if mode == "native":
         from .native import NativeBackend
 

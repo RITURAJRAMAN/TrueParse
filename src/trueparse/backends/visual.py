@@ -4,7 +4,6 @@ import base64
 import io
 import math
 
-from ..exceptions import PartialResultError
 from ..ir import Issue, VisualElement
 from ..reconstruction.layout import reconstruct_layout
 from ..status import document_status
@@ -31,8 +30,6 @@ def render_page(pdf_page, max_pixels):
 
 def record_failure(page, code, message):
     page.issues.append(Issue(code=code, message=message, page_index=page.index))
-    if page.status != "failed":
-        page.status = "partial"
 
 
 class VisionBackend:
@@ -147,13 +144,6 @@ class VisionBackend:
                                 page_index=page.index,
                             )
                         )
-                        page.status = (
-                            "partial"
-                            if page.status != "failed"
-                            or any(e.selected for e in page.visual_elements)
-                            or page.tables
-                            else page.status
-                        )
                     finally:
                         image.close()
                     reconstruct_layout(page)
@@ -161,7 +151,7 @@ class VisionBackend:
             if detector and self.runtime_cache is None:
                 detector.close()
         result.document.extraction_scope = "model_assisted"
-        result.document.status = document_status(result.document.pages)
-        if result.document.status != "complete" and self.config.errors == "strict":
-            raise PartialResultError(result)
-        return result
+        result.document.status = document_status(
+            result.document.pages, result.document.issues, visual_recovery=True
+        )
+        return result._check_policy(self.config)

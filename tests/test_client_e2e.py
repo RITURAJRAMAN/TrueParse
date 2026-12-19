@@ -51,6 +51,8 @@ def test_client_against_real_source_server(tmp_path, pdf_bytes):
             assert client.result(job["id"]) == Parser().parse(pdf_bytes).document.model_dump(
                 mode="json"
             )
+            downloaded = client.download(job["id"], tmp_path / "export.txt", format="text")
+            assert "Revenue" in downloaded.read_text(encoding="utf-8")
             batch = client.submit_batch([source, source], idempotency_key="source-batch")
             assert (
                 client.submit_batch([source, source], idempotency_key="source-batch")["id"]

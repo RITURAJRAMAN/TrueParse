@@ -2,7 +2,7 @@
 
 import json
 
-from ..config import ExportSpec
+from ..exporters import provider_view
 from ..ir import Document
 from ..result import ParseResult
 
@@ -30,24 +30,12 @@ def render_provider(document, spec):
         return "\n\n".join(ParseResult(child).render(spec) for child in selected)
     if spec.view in {None, "layout"}:
         return document.model_dump_json(indent=2) + "\n"
-    result = {
-        "schema_version": document.schema_version,
-        "view": spec.view,
-        "source_sha256": document.source_sha256,
-        "status": document.status,
-        "page_count": document.page_count,
-        "selected_page_numbers": document.selected_page_numbers,
-        "provider_schema": document.provider_schema,
-        "manifest": document.manifest,
-    }
-    if spec.view == "structured":
-        result["document"] = document.provider_document
-        result["omissions"] = []
-    else:
+    result = provider_view(document, spec.view)
+    if spec.view == "text":
         result["pages"] = [
             page
             for child in selected
-            for page in json.loads(ParseResult(child).render(ExportSpec(view="text")))["pages"]
+            for page in json.loads(ParseResult(child).render(spec))["pages"]
         ]
         result["omissions"] = [
             "geometry",

@@ -2,6 +2,8 @@ name: CI
 on:
   workflow_call:
   workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'
   push:
     branches: [main]
   pull_request:
@@ -10,6 +12,7 @@ permissions:
   contents: read
 jobs:
   test:
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -22,7 +25,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install engine and client
-        run: python -m pip install -e ".[server,dev]" -e ./packages/client
+        run: python -m pip install -e ".[server,dev,xlsx]" -e ./packages/client
       - name: Check source
         run: python -m ruff check src tests packages/client tools
       - name: Check formatting
@@ -36,6 +39,7 @@ jobs:
       - name: Verify clean wheel installations
         run: python tools/verify_wheels.py
   layout-decoding:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +53,7 @@ jobs:
       - name: Test proposal decoding without model downloads
         run: python -m pytest tests/test_doclayout_decoding.py -q
   container-smoke:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,3 +67,18 @@ jobs:
           python -m pip install httpx reportlab
           python -c "from reportlab.pdfgen.canvas import Canvas; c=Canvas('smoke.pdf'); c.drawString(72,720,'Invoice total 123.45 USD'); c.save()"
           python tools/verify_container.py --image trueparse-ci --pdf smoke.pdf
+  native-soak:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native verification dependencies
+        run: python -m pip install ".[server]" reportlab
+      - name: Run sustained native jobs
+        run: |
+          python -c "from reportlab.pdfgen.canvas import Canvas; c=Canvas('smoke.pdf', invariant=1); c.drawString(72,720,'Invoice total 123.45 USD'); c.save()"
+          python tools/soak_jobs.py smoke.pdf --jobs 40 --data-dir output/ci-soak

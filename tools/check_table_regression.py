@@ -20,9 +20,12 @@ def main():
         original = json.loads(
             (baseline / document["output_directory"] / "document.json").read_text(encoding="utf-8")
         )
-        assert [word.model_dump(mode="json") for word in page.words] == original["pages"][
-            number - 1
-        ]["words"]
+        assert [
+            word.model_dump(mode="json", exclude={"crop_visibility"}) for word in page.words
+        ] == [
+            {key: value for key, value in word.items() if key != "crop_visibility"}
+            for word in original["pages"][number - 1]["words"]
+        ]
         assert [block.raw_text for block in page.blocks] == [
             block["raw_text"] for block in original["pages"][number - 1]["blocks"]
         ]

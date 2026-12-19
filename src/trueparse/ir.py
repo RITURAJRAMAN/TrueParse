@@ -2,6 +2,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .issues import IssueSeverity, issue_severity
+
+SCHEMA_VERSION = "0.4.0"
+
 
 class Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -11,6 +15,29 @@ class Issue(Record):
     code: str
     message: str
     page_index: int | None = None
+    severity: IssueSeverity = Field(
+        default_factory=lambda data: issue_severity(data.get("code", ""))
+    )
+
+
+class ExtractionCoverage(Record):
+    scope: str
+    requested_pages: list[int]
+    complete_pages: list[int]
+    partial_pages: list[int]
+    failed_pages: list[int]
+    missing_pages: list[int]
+
+
+class ProcessingStatistics(Record):
+    issue_counts: dict[IssueSeverity, int]
+    parse_seconds: float | None = Field(default=None, ge=0)
+
+
+class BackendProvenance(Record):
+    source_sha256: str
+    provider_schema: str | None
+    manifest: dict[str, str]
 
 
 class TextSpan(Record):
@@ -35,6 +62,7 @@ class TextBlock(Record):
         "footnote",
     ] = "line"
     heading_level: int | None = Field(default=None, ge=1, le=6)
+    repeated_margin: Literal["header", "footer"] | None = None
     source_block_ids: list[str] = Field(default_factory=list)
     spans: list[TextSpan] = Field(default_factory=list)
     raw_text: str
@@ -49,25 +77,22 @@ class TextBlock(Record):
         return self.normalized_text if self.normalized_text is not None else self.raw_text
 
 
-class NumericJoin(Record):
-    kind: Literal["zero_width_digit_join"]
+class NormalizationEdit(Record):
     source_word_indices: list[int]
     raw_text: str
     normalized_text: str
     font_name: str
     font_size: float
     observed_advance: float
+
+
+class NumericJoin(NormalizationEdit):
+    kind: Literal["zero_width_digit_join"]
     inferred_digit_width: float
 
 
-class GlyphJoin(Record):
+class GlyphJoin(NormalizationEdit):
     kind: Literal["zero_width_letter_join"]
-    source_word_indices: list[int]
-    raw_text: str
-    normalized_text: str
-    font_name: str
-    font_size: float
-    observed_advance: float
     inferred_letter_width: float
     width_source: Literal["observed_repetition", "embedded_font"] = "observed_repetition"
 
@@ -78,6 +103,7 @@ class Word(Record):
     bbox: tuple[float, float, float, float]
     font_name: str | None = None
     font_size: float | None = None
+    crop_visibility: Literal["inside", "outside", "clipped"] | None = None
 
 
 class TableCell(Record):
@@ -118,6 +144,7 @@ class Table(Record):
     source_block_ids: list[str] = Field(default_factory=list)
     method: Literal["pdfplumber_ruled", "geometric_borderless", "vision_table"] = "pdfplumber_ruled"
     source_region_id: str | None = None
+    continues_table_id: str | None = None
     header_status: Literal["not_inferred", "heuristic"] = "not_inferred"
     header_rows: list[int] = Field(default_factory=list)
     header_evidence: HeaderInference | None = None
@@ -215,6 +242,7 @@ class Page(Record):
     width: float
     height: float
     rotation: int
+    crop_bbox: tuple[float, float, float, float] | None = None
     status: Literal["complete", "partial", "failed"] = "complete"
     coordinate_space: Literal["rotated_mediabox_top_left_points", "provider_defined"] = (
         "rotated_mediabox_top_left_points"
@@ -233,7 +261,7 @@ class Page(Record):
 
 class Document(Record):
     issues: list[Issue] = Field(default_factory=list)
-    schema_version: Literal["0.1.0", "0.2.0", "0.3.0"] = "0.2.0"
+    schema_version: Literal["0.1.0", "0.2.0", "0.3.0", "0.4.0"] = SCHEMA_VERSION
     provider_schema: (
         Literal["docling_document", "paddleocr_vl", "glmocr_sdk", "document_collection"] | None
     ) = None
@@ -243,7 +271,11 @@ class Document(Record):
     selected_page_numbers: list[int]
     status: Literal["complete", "partial", "failed"]
     extraction_scope: Literal[
-        "native_text_only", "native_text_and_ruled_tables", "model_assisted", "upstream_document"
+        "native_text_only",
+        "native_text_and_ruled_tables",
+        "native_text_and_tables",
+        "model_assisted",
+        "upstream_document",
     ] = "native_text_only"
     reading_order: Literal[
         "geometric_lines_unverified", "layout_regions_heuristic", "provider_defined"
@@ -255,6 +287,8 @@ class Document(Record):
     def validate_provider(self):
         if (self.provider_schema is None) != (self.provider_document is None):
             raise ValueError("Provider schema and document must be supplied together")
-        if self.provider_schema is not None and self.schema_version != "0.3.0":
-            raise ValueError("Provider documents require schema 0.3.0")
+        if self.provider_schema is not None and self.schema_version in ("0.1.0", "0.2.0"):
+            raise ValueError("Provider documents require schema 0.3.0 or later")
+        # Legacy issues acquire severity on read. Preserve historical outcomes.
+        self.schema_version = SCHEMA_VERSION
         return self

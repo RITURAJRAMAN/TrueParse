@@ -7,7 +7,9 @@ import math
 from html.parser import HTMLParser
 from importlib.metadata import PackageNotFoundError, version
 
-from ..exceptions import BackendUnavailableError, InputError
+from ..exceptions import BackendUnavailableError
+from ..exporters import provider_view
+from ..input import open_pdfium, select_pages, validate_pdf
 from ..ir import Document, Issue, Page
 from ..result import ParseResult
 from ..status import document_status
@@ -148,33 +150,15 @@ class PaddleBackend:
 
     def parse(self, source, *, page_numbers=None):
         import numpy as np
-        import pypdfium2 as pdfium
 
-        if (
-            not isinstance(source, bytes)
-            or len(source) > self.config.max_file_bytes
-            or not source.startswith(b"%PDF-")
-        ):
-            raise InputError("Input must be PDF bytes within max_file_bytes")
-        try:
-            pdf = pdfium.PdfDocument(source)
-        except Exception as error:
-            raise InputError("Cannot open PDF for document pipeline") from error
+        validate_pdf(source, self.config.max_file_bytes)
+        pdf = open_pdfium(source)
         runtime = None
         pages, observations = [], []
         try:
             with pdf:
                 count = len(pdf)
-                if count > self.config.max_pages:
-                    raise InputError("Document exceeds max_pages")
-                selected = list(range(1, count + 1)) if page_numbers is None else page_numbers
-                if (
-                    not selected
-                    or any(type(n) is not int or n < 1 or n > count for n in selected)
-                    or len(set(selected)) != len(selected)
-                ):
-                    raise InputError("page_numbers must contain unique one-based PDF page numbers")
-                selected = sorted(selected)
+                selected = select_pages(count, self.config.max_pages, page_numbers)
                 runtime = (
                     self.runtime_cache.acquire(
                         "paddleocr_pipeline", lambda: PaddleRuntime(self.profile)
@@ -219,7 +203,6 @@ class PaddleBackend:
                                 "document": snapshot,
                             }
                         )
-                        page.status = "partial"
                         page.issues.append(
                             Issue(
                                 code="MODEL_COVERAGE_UNVERIFIED",
@@ -228,11 +211,10 @@ class PaddleBackend:
                             )
                         )
                     except Exception as error:
-                        page.status = "failed"
                         page.issues.append(
                             Issue(
                                 code="PAGE_EXTRACTION_FAILED",
-                                message=f"Paddle pipeline failed ({type(error).__name__}): {error}",
+                                message=f"Paddle pipeline failed ({type(error).__name__}).",
                                 page_index=page.index,
                             )
                         )
@@ -244,7 +226,6 @@ class PaddleBackend:
                 runtime.close()
         return ParseResult(
             Document(
-                schema_version="0.3.0",
                 provider_schema="paddleocr_vl",
                 provider_document={
                     "pipeline_version": "v1.6",
@@ -302,24 +283,8 @@ def render_provider(document, spec):
             if document.manifest.get("image_assets") == "off"
             else text
         )
-    result = {
-        "schema_version": document.schema_version,
-        "view": spec.view,
-        "source_sha256": document.source_sha256,
-        "status": document.status,
-        "page_count": document.page_count,
-        "selected_page_numbers": document.selected_page_numbers,
-        "provider_schema": document.provider_schema,
-        "manifest": document.manifest,
-    }
-    if spec.view == "structured":
-        result["document"] = document.provider_document
-        result["pages"] = [
-            {"index": p.index, "status": p.status, "issues": [i.model_dump() for i in p.issues]}
-            for p in document.pages
-        ]
-        result["omissions"] = []
-    else:
+    result = provider_view(document, spec.view)
+    if spec.view == "text":
         text_by_page = {}
         for page in observations:
             payload = page["document"]["result"]

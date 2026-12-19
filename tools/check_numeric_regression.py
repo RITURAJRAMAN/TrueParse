@@ -14,6 +14,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     inventory = json.loads((baseline / "summary.json").read_text(encoding="utf-8-sig"))
     reviewed = [181, 56, 54, 7, 143]
+    assert len(inventory["documents"]) == len(reviewed), "Expected the five reviewed PDFs"
     reports = []
     for item, number in zip(inventory["documents"], reviewed):
         old = json.loads(
@@ -24,7 +25,10 @@ def main():
         original = old["pages"][number - 1]
         assert result.document.source_sha256 == item["source_sha256"]
         assert [b.raw_text for b in page.blocks] == [b["raw_text"] for b in original["blocks"]]
-        assert [w.model_dump(mode="json") for w in page.words] == original["words"]
+        assert [w.model_dump(mode="json", exclude={"crop_visibility"}) for w in page.words] == [
+            {key: value for key, value in word.items() if key != "crop_visibility"}
+            for word in original["words"]
+        ]
         changes = [
             {
                 "raw": block.raw_text,
@@ -35,11 +39,17 @@ def main():
             if block.normalizations
         ]
         if number == 181:
-            assert any(c["raw"] == "218 27 5" and c["normalized"] == "218 275" for c in changes)
-            assert any(
-                c["raw"] == "33,7 7 0 30,689" and c["normalized"] == "33,770 30,689"
-                for c in changes
-            )
+            # The layout pass splits adjacent financial columns into separate blocks.
+            corrections = {(c["raw"], c["normalized"]) for c in changes}
+            assert {("27 5", "275"), ("33,7 7 0", "33,770")} <= corrections
+            pairs = set()
+            for table in page.tables:
+                cells = {(c.row, c.column): (c.raw_text, c.display_text) for c in table.cells}
+                for (row, col), left in cells.items():
+                    if (row, col + 1) in cells:
+                        pairs.add((left, cells[row, col + 1]))
+            assert (("218", "218"), ("27 5", "275")) in pairs
+            assert (("33,7 7 0", "33,770"), ("30,689", "30,689")) in pairs
         result.export(ExportSpec(), output / f"{item['output_directory']}-page-{number}.json")
         result.export(
             ExportSpec(format="markdown"), output / f"{item['output_directory']}-page-{number}.md"

@@ -6,7 +6,7 @@ from PIL import Image
 from tools.review_outputs import append_document
 from trueparse import ExportSpec
 from trueparse.backends.paddle_codec import decode_image, encode_image, omit_image_data
-from trueparse.ir import Document, Page
+from trueparse.ir import Document, Issue, Page
 from trueparse.result import ParseResult
 
 
@@ -40,10 +40,16 @@ def document(number):
 
 def test_saved_paddle_graph_can_export_json_without_loading_models():
     result = ParseResult(document(55))
+    result.document.pages[0].issues.append(
+        Issue(code="MODEL_COVERAGE_UNVERIFIED", message="Check page", page_index=54)
+    )
     layout = json.loads(result.render(ExportSpec(view="layout")))
     structured = json.loads(result.render(ExportSpec(view="structured")))
     text = json.loads(result.render(ExportSpec(view="text")))
     assert layout["provider_document"] == structured["document"]
+    for output in (layout, structured, text):
+        assert output["schema_version"] == "0.4.0"
+        assert output["pages"][0]["issues"][0]["severity"] == "error"
     assert text["pages"][0]["text"] == "Page 55"
 
 

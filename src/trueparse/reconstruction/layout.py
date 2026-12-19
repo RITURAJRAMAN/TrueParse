@@ -7,6 +7,7 @@ Raw lines and words remain available separately from the reconstructed blocks.
 import re
 from collections import Counter
 from statistics import median
+from unicodedata import bidirectional
 
 from ..ir import TextBlock, TextSpan
 from .glyphs import apply_word_joins
@@ -94,7 +95,7 @@ def projection_gaps(items, axis):
     return sorted(gaps, reverse=True)
 
 
-def reading_order(items, gutters=(), rules=()):
+def reading_order(items, gutters=(), rules=(), *, rtl=False):
     """Recursive whitespace cuts: column-major inside full-width page bands.
 
     The path records vertical cuts only, so paragraph grouping cannot join the
@@ -142,7 +143,10 @@ def reading_order(items, gutters=(), rules=()):
                 < 3 * scale
             ):
                 continue
-            return visit(left, path + (0,), depth + 1) + visit(right, path + (1,), depth + 1)
+            columns = (right, left) if rtl else (left, right)
+            return visit(columns[0], path + (0,), depth + 1) + visit(
+                columns[1], path + (1,), depth + 1
+            )
         gaps = projection_gaps(group, 1)
         if gaps:
             _, split = gaps[0]
@@ -152,6 +156,28 @@ def reading_order(items, gutters=(), rules=()):
         return [(item, path) for item in sorted(group, key=lambda e: (e.bbox[1], e.bbox[0]))]
 
     return visit(items, (), 0)
+
+
+def mark_repeated_margins(pages):
+    matches = {}
+    for page in pages:
+        if page.height <= 0 or page.status == "failed":
+            continue
+        for block in page.content_blocks:
+            if block.bbox[3] <= page.height * 0.08:
+                side = "header"
+            elif block.bbox[1] >= page.height * 0.92:
+                side = "footer"
+            else:
+                continue
+            text = " ".join(block.display_text.casefold().split())
+            if 4 <= len(text) <= 160 and any(c.isalpha() for c in text):
+                position = round(block.bbox[1] / page.height, 2)
+                matches.setdefault((side, position, text), []).append((page.index, block))
+    for (side, _, _), occurrences in matches.items():
+        if len({index for index, _ in occurrences}) >= 3:
+            for _, block in occurrences:
+                block.repeated_margin = side
 
 
 def _fragment(block, words, ordinal):
@@ -268,7 +294,14 @@ def reconstruct_layout(page):
         *page.tables,
         *(region for region in page.visual_elements if region.selected),
     ]
-    ordered = reading_order(items, page.column_gutters, page.horizontal_rules)
+    directions = Counter(
+        direction
+        for word in page.words
+        for char in word.text
+        if (direction := bidirectional(char)) in {"L", "R", "AL"}
+    )
+    rtl = directions["R"] + directions["AL"] > 2 * directions["L"]
+    ordered = reading_order(items, page.column_gutters, page.horizontal_rules, rtl=rtl)
     content = []
     order = []
     previous = None

@@ -1,3 +1,3 @@
-from .client import TrueParseClient
+from .client import APIError, TrueParseClient
 
-__all__ = ["TrueParseClient"]
+__all__ = ["APIError", "TrueParseClient"]

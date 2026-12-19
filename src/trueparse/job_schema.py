@@ -21,6 +21,14 @@ def initialize(db):
         CREATE INDEX IF NOT EXISTS jobs_state_created ON jobs(state,created,id);
         CREATE INDEX IF NOT EXISTS jobs_batch_created ON jobs(batch_id,created,id);
     """)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+    for name, declaration in (
+        ("finished", "REAL"),
+        ("purged", "REAL"),
+        ("artifacts_removed", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if name not in columns:
+            db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
     if "mode" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
         db.execute("ALTER TABLE jobs ADD COLUMN mode TEXT NOT NULL DEFAULT 'native'")
         modes = {

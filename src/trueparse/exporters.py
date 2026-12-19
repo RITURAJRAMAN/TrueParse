@@ -1,9 +1,43 @@
+import csv
+import io
 import json
 import re
 from html import escape
 
 from .config import ExportSpec
+from .exceptions import ExportError
 from .ir import Document, Table, VisualElement
+
+SIGNED_AMOUNT = re.compile(r"[+-](?:[0-9]+(?:[.,][0-9]+)*|[.,][0-9]+)(?:[eE][+-]?[0-9]+)?%?")
+
+
+def csv_cell(value):
+    stripped = value.lstrip()
+    if stripped.startswith(("=", "+", "-", "@")) and not SIGNED_AMOUNT.fullmatch(stripped):
+        return "'" + value
+    return value
+
+
+def provider_view(document: Document, view: str) -> dict:
+    """Share status and issue reporting across provider JSON views."""
+    output = {
+        "schema_version": document.schema_version,
+        "view": view,
+        "source_sha256": document.source_sha256,
+        "status": document.status,
+        "issues": [issue.model_dump(mode="json") for issue in document.issues],
+        "page_count": document.page_count,
+        "selected_page_numbers": document.selected_page_numbers,
+        "provider_schema": document.provider_schema,
+        "manifest": document.manifest,
+    }
+    if view == "structured":
+        output["document"] = document.provider_document
+        output["pages"] = [
+            p.model_dump(mode="json", include={"index", "status", "issues"}) for p in document.pages
+        ]
+        output["omissions"] = []
+    return output
 
 
 def content_elements(page):
@@ -25,11 +59,25 @@ def content_elements(page):
     )
 
 
-def table_text(table):
+def table_matrix(table):
     rows = [[""] * table.column_count for _ in range(table.row_count)]
     for cell in table.cells:
-        rows[cell.row][cell.column] = cell.display_text.replace("\n", " ")
-    return "\n".join("\t".join(row) for row in rows)
+        rows[cell.row][cell.column] = cell.display_text
+    return rows
+
+
+def table_text(table):
+    return "\n".join(
+        "\t".join(value.replace("\n", " ") for value in row) for row in table_matrix(table)
+    )
+
+
+def export_elements(page, spec):
+    return (
+        element
+        for element in content_elements(page)
+        if spec.include_repeated_margins or not getattr(element, "repeated_margin", None)
+    )
 
 
 def escape_markdown(text):
@@ -57,21 +105,19 @@ def table_markdown(table):
             lines.append("</tr>")
         lines.append("</table>")
         return "\n".join(lines)
-    rows = table_text(table).split("\n")
+    rows = [
+        [value.replace("\t", " ").replace("\r", " ").replace("\n", " ") for value in row]
+        for row in table_matrix(table)
+    ]
     inferred = table.header_status == "heuristic" and table.header_rows == [0]
     if inferred:
-        header = (
-            "| " + " | ".join(escape_markdown(value) for value in rows.pop(0).split("\t")) + " |"
-        )
+        header = "| " + " | ".join(escape_markdown(value) for value in rows.pop(0)) + " |"
         note = "<!-- Source column headers inferred heuristically; see JSON for evidence. -->"
     else:
         header = "| " + " | ".join(f"Column {i + 1}" for i in range(table.column_count)) + " |"
         note = "<!-- Column labels are generated; source header roles are not inferred. -->"
     divider = "| " + " | ".join("---" for _ in range(table.column_count)) + " |"
-    body = [
-        "| " + " | ".join(escape_markdown(value) for value in row.split("\t")) + " |"
-        for row in rows
-    ]
+    body = ["| " + " | ".join(escape_markdown(value) for value in row) + " |" for row in rows]
     return "\n".join(
         [
             note,
@@ -95,6 +141,7 @@ def structured_element(element):
         "type": element.type,
         "role": element.role,
         "heading_level": element.heading_level,
+        "repeated_margin": element.repeated_margin,
         "source_block_ids": element.source_block_ids,
         "bbox": element.bbox,
         "source_word_indices": element.source_word_indices,
@@ -129,6 +176,8 @@ def text_markdown(element):
 
 
 def render(document: Document, spec: ExportSpec) -> str:
+    if spec.format not in {"json", "markdown"}:
+        return "".join(iter_export(document, spec))
     if document.provider_schema is not None:
         if document.provider_schema == "document_collection":
             from .backends.collection import render_provider
@@ -157,6 +206,7 @@ def render(document: Document, spec: ExportSpec) -> str:
             "pages": [],
             "omissions": ["word_evidence"],
         }
+        output["issues"] = [issue.model_dump(mode="json") for issue in document.issues]
         for page in document.pages:
             item = {
                 "index": page.index,
@@ -170,13 +220,14 @@ def render(document: Document, spec: ExportSpec) -> str:
                     else element.text
                     if isinstance(element, VisualElement)
                     else element.display_text
-                    for element in content_elements(page)
+                    for element in export_elements(page, spec)
                 )
             else:
                 item.update(
                     width=page.width,
                     height=page.height,
                     coordinate_space=page.coordinate_space,
+                    crop_bbox=page.crop_bbox,
                     reading_order=page.reading_order,
                     structure_method=page.structure_method,
                 )
@@ -203,10 +254,135 @@ def render(document: Document, spec: ExportSpec) -> str:
             )
             if isinstance(element, VisualElement)
             else text_markdown(element)
-            for element in content_elements(page)
+            for element in export_elements(page, spec)
         ]
         if spec.format == "markdown":
             pages.append(
                 f"<!-- page {page.index + 1}; status {page.status} -->\n\n" + "\n\n".join(lines)
             )
     return "\n\n".join(pages) + "\n"
+
+
+def render_workbook(document: Document, spec: ExportSpec) -> bytes:
+    try:
+        from openpyxl import Workbook
+    except ImportError as error:
+        raise ExportError("Install trueparse[xlsx] to export workbooks.") from error
+    if document.provider_schema is not None:
+        raise ExportError("XLSX requires native tables.")
+    tables = [
+        table
+        for page in document.pages
+        for table in page.tables
+        if spec.table_id is None or table.id == spec.table_id
+    ]
+    if not tables:
+        raise ExportError("No native tables matched the XLSX export.")
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    try:
+        for index, table in enumerate(tables, 1):
+            sheet = workbook.create_sheet(f"Table {index}")
+            for source in table.cells:
+                row, col = source.row + 1, source.column + 1
+                value = source.display_text
+                if len(value) > 32767:
+                    raise ExportError("A table cell exceeds the XLSX text limit.")
+                cell = sheet.cell(
+                    row, col, re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "\ufffd", value)
+                )
+                cell.data_type = "s"
+                if source.row_span > 1 or source.col_span > 1:
+                    sheet.merge_cells(
+                        start_row=row,
+                        start_column=col,
+                        end_row=row + source.row_span - 1,
+                        end_column=col + source.col_span - 1,
+                    )
+        with io.BytesIO() as output:
+            workbook.save(output)
+            return output.getvalue()
+    finally:
+        workbook.close()
+
+
+def iter_export(document: Document, spec: ExportSpec):
+    if spec.format == "xlsx":
+        raise ExportError("XLSX is binary. Use export() to write a workbook.")
+    if spec.format in {"json", "markdown"}:
+        yield render(document, spec)
+        return
+    if spec.format == "csv":
+        if document.provider_schema is not None:
+            raise ExportError("CSV requires a native table.")
+        tables = [
+            table
+            for page in document.pages
+            for table in page.tables
+            if spec.table_id is None or table.id == spec.table_id
+        ]
+        if len(tables) != 1:
+            raise ExportError("CSV requires exactly one table. Set table_id to select a table.")
+        buffer = io.StringIO(newline="")
+        writer = csv.writer(buffer)
+        for row in table_matrix(tables[0]):
+            writer.writerow([csv_cell(value) for value in row])
+            yield buffer.getvalue()
+            buffer.seek(0)
+            buffer.truncate()
+        return
+    text_spec = ExportSpec(view="text", include_repeated_margins=spec.include_repeated_margins)
+    if document.provider_schema is not None:
+        pages = json.loads(render(document, text_spec))["pages"]
+    else:
+        pages = (
+            json.loads(render(document.model_copy(update={"pages": [page]}), text_spec))["pages"][0]
+            for page in document.pages
+        )
+    if spec.format == "html":
+        yield '<!doctype html>\n<html lang="en"><meta charset="utf-8"><title>TrueParse export</title><body>\n'
+        if document.provider_schema is None:
+            for page in document.pages:
+                yield f'<section data-page="{page.index + 1}">\n'
+                for element in export_elements(page, spec):
+                    if isinstance(element, Table):
+                        yield "<table>\n"
+                        for row in range(element.row_count):
+                            yield "<tr>"
+                            for cell in sorted(
+                                (c for c in element.cells if c.row == row), key=lambda c: c.column
+                            ):
+                                tag = "th" if cell.role in {"column_header", "row_header"} else "td"
+                                yield (
+                                    f'<{tag} rowspan="{cell.row_span}" colspan="{cell.col_span}">'
+                                    f"{escape(cell.display_text)}</{tag}>"
+                                )
+                            yield "</tr>\n"
+                        yield "</table>\n"
+                    elif isinstance(element, VisualElement):
+                        yield f"<p>{escape(element.text)}</p>\n"
+                    else:
+                        tag = f"h{element.heading_level}" if element.heading_level else "p"
+                        yield f"<{tag}>{escape(element.display_text)}</{tag}>\n"
+                yield "</section>\n"
+            yield "</body></html>\n"
+            return
+    for page in pages:
+        if spec.format == "jsonl":
+            yield (
+                json.dumps(
+                    {
+                        **page,
+                        "schema_version": document.schema_version,
+                        "source_sha256": document.source_sha256,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+        elif spec.format == "text":
+            yield page["text"] + "\n\n"
+        else:
+            yield f'<section data-page="{page["index"] + 1}"><pre>{escape(page["text"])}</pre></section>\n'
+    if spec.format == "html":
+        yield "</body></html>\n"

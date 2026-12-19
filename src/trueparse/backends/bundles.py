@@ -26,10 +26,18 @@ def prepare_pipeline_bundle(
 ):
     from filelock import FileLock
 
-    parent = Path(cache_root).resolve() / name
+    cache_root = Path(cache_root).resolve()
+    parent = cache_root / name
     target = parent / bundle_version
 
+    def check_location(root):
+        if root.resolve() != root:
+            raise BackendUnavailableError(
+                f"{name} bundle directory must reside directly in its cache."
+            )
+
     def verified(root=target):
+        check_location(root)
         profile = ModelProfile(root=root, device=device)
         manifest = profile.inventory()
         if manifest.model_id != model_id:
@@ -53,6 +61,7 @@ def prepare_pipeline_bundle(
                 raise BackendUnavailableError(f"{name} bundle component provenance mismatch")
         return profile.bind_inventory(manifest)
 
+    check_location(target)
     if (target / "manifest.json").is_file():
         return verified()
     if offline:
@@ -68,6 +77,7 @@ def prepare_pipeline_bundle(
                 f"Incomplete {name} bundle exists; move it aside before preparing again"
             )
         staging = parent / f".partial-{bundle_version}"
+        check_location(staging)
         staging.mkdir(parents=True, exist_ok=True)
         download(staging)
         files = [

@@ -23,6 +23,7 @@ def main():
     parser.add_argument("--pages", type=int, nargs="+")
     parser.add_argument("--memory", default=None)
     parser.add_argument("--job-timeout", type=int, default=None)
+    parser.add_argument("--startup-timeout", type=int, default=180)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     started = time.monotonic()
@@ -76,13 +77,14 @@ def main():
         "/var/lib/trueparse",
         "--job-timeout",
         str(job_timeout),
+        "--metrics",
         "--worker-memory-mb",
         "4096" if args.mode == "native" else "5500",
     )
     try:
         address = docker("port", container, "8000/tcp").splitlines()[0]
         with httpx.Client(base_url=f"http://{address}", timeout=30) as client:
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + args.startup_timeout
             while True:
                 try:
                     ready = client.get("/health/ready")
@@ -93,6 +95,8 @@ def main():
                 if time.monotonic() > deadline:
                     raise AssertionError("Container did not become ready")
                 time.sleep(0.5)
+            capability = client.get("/v1/capabilities")
+            capability.raise_for_status()
             response = client.post(
                 "/v1/jobs",
                 data={"mode": args.mode},
@@ -132,9 +136,9 @@ def main():
                 assert (args.data_dir / job_id / "source.pdf").is_file()
                 assert list((args.data_dir / job_id).glob("result-*.json"))
             assert document["manifest"]["mode"] == args.mode
+            assert document["schema_version"] == capability.json()["mode_schemas"][args.mode]
             if document.get("provider_schema"):
                 assert document["provider_document"]
-                assert document["schema_version"] == "0.3.0"
             elif args.mode != "native":
                 assert any(p["visual_elements"] for p in document["pages"])
                 assert not any(
@@ -159,9 +163,18 @@ def main():
             assert markdown.text.strip()
             if not document.get("provider_schema"):
                 assert "<!-- page 1;" in markdown.text
-            assert (
-                client.get(f"/v1/jobs/{job_id}/export", params={"format": "text"}).status_code
-                == 422
+            for format in ("text", "jsonl", "html"):
+                exported = client.get(f"/v1/jobs/{job_id}/export", params={"format": format})
+                exported.raise_for_status()
+                assert exported.content
+                if format == "jsonl":
+                    assert len(exported.text.splitlines()) == len(document["pages"])
+            metrics = client.get("/metrics")
+            metrics.raise_for_status()
+            metric = f'trueparse_jobs{{state="{job["state"]}"}}'
+            assert any(
+                line.startswith(metric + " ") and int(line.split()[-1]) >= 1
+                for line in metrics.text.splitlines()
             )
             summary = {
                 "image": args.image,
@@ -174,7 +187,8 @@ def main():
                 "access": "no credentials required",
                 "json_views": ["layout", "structured", "text"],
                 "markdown": "passed",
-                "unsupported_text_export": "rejected",
+                "additional_exports": ["text", "jsonl", "html"],
+                "metrics": "passed",
             }
             output = args.output or Path("output/container-validation") / f"{args.mode}.json"
             output.parent.mkdir(parents=True, exist_ok=True)

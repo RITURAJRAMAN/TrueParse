@@ -2,5 +2,6 @@
 
 from .api import Parser, ParseResult
 from .config import ExportSpec, ParseConfig
+from .issues import IssueSeverity
 
-__all__ = ["ExportSpec", "ParseConfig", "ParseResult", "Parser"]
+__all__ = ["ExportSpec", "IssueSeverity", "ParseConfig", "ParseResult", "Parser"]

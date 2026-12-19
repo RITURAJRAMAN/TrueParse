@@ -151,7 +151,7 @@ class LocalGLMClient:
             except Exception as error:
                 self.failures.append(
                     {
-                        "error": str(error),
+                        "error": "Local recognition failed.",
                         "type": type(error).__name__,
                         "seconds": time.monotonic() - started,
                     }

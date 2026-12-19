@@ -35,7 +35,7 @@ jobs:
       - name: Install Build Tools
         run: |
           python -m pip install --upgrade pip
-          pip install build twine
+          python -m pip install build twine reportlab
 
       - name: Build Distribution Packages (sdist & wheel)
         run: |
@@ -44,13 +44,16 @@ jobs:
 
       - name: Validate built packages
         run: |
-          twine check --strict dist/*
+          python -m twine check --strict dist/*
           TAG_VERSION="${GITHUB_REF_NAME#v}"
           PACKAGE_VERSION=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
           test "$TAG_VERSION" = "$PACKAGE_VERSION"
           CLIENT_VERSION=$(python -c "import tomllib; print(tomllib.load(open('packages/client/pyproject.toml','rb'))['project']['version'])")
           test "$TAG_VERSION" = "$CLIENT_VERSION"
           echo "Verified release tag v$TAG_VERSION matches pyproject.toml"
+
+      - name: Smoke-test the wheels selected for publication
+        run: python tools/verify_wheels.py --engine-dist dist --client-dist dist
 
       - name: List built artifacts
         run: |

@@ -14,7 +14,9 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("result.json"))
     parser.add_argument("--idempotency-key")
     parser.add_argument(
-        "--mode", choices=["native", "glmocr", "paddleocr", "zeroocr", "docling"], default="native"
+        "--mode",
+        choices=["native", "glmocr", "paddleocr", "zeroocr", "docling", "auto"],
+        default="native",
     )
     args = parser.parse_args()
     if not math.isfinite(args.wait_timeout) or args.wait_timeout <= 0:

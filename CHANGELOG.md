@@ -2,6 +2,14 @@
 
 ## [2.0.0b1] - Unreleased
 
+### Extraction results
+
+- All modes emit schema 0.4.0 with issue severity. Header inference warnings
+  alone no longer make preserved grids partial. Unverified coverage remains partial.
+- Python results expose coverage, issue counts, elapsed time and provenance.
+- Remove obsolete `vision_mode`, `vision_max_tokens` and `vision_region_timeout`
+  from new requests. Saved jobs with the old defaults remain supported.
+
 ### Security
 
 - Verify cached model weights against release-pinned hashes, and verify the
@@ -15,10 +23,20 @@
 - Optional local Docling, GLM-OCR, PaddleOCR-VL, and ZeroOCR presets. Native remains the default; model inference can use a prepared cache offline.
 - Durable local API jobs and batches with cancellation, idempotent submissions, and user-controlled storage.
 - A separate `trueparse-client` package and native or model-specific Docker builds.
+- Native-first automatic OCR with a prepared Docling bundle, bounded native
+  batch workers and native page streaming.
+- Opt-in job artifact quotas, retention and metrics.
+- Plain text, HTML, JSONL, native table CSV and optional XLSX exports.
+- Preserve usable native text during automatic OCR selection, and preserve
+  signed numeric literals in CSV.
+- Remove unpublished files before retrying interrupted jobs. Keep incomplete
+  expiration pending and release the database write lock before reading results.
 
 ### Breaking changes from 0.1.x
 
-- Use `Parser().parse(...)` and explicit export requests. Supported exports are Markdown and layout, structured, or text JSON. Standalone text, HTML, and chunks are no longer export formats.
+- Use `Parser().parse(...)` and explicit export requests. Layout, structured
+  and text are JSON views. Standalone text uses `format="text"`. Page-oriented
+  JSONL is available for downstream chunking.
 - The local HTTP workflow uses jobs and batches rather than the old immediate parse endpoint. The client is installed separately, and the local server does not require an API key.
 - Model choice is explicit; installing a model extra does not change the default mode.
 

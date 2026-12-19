@@ -5,6 +5,21 @@ from fastapi.testclient import TestClient
 from trueparse.server import create_app
 
 
+def test_metrics_are_opt_in_and_count_jobs(tmp_path, pdf_bytes):
+    app = create_app(tmp_path, start_worker=False)
+    with TestClient(app) as client:
+        assert client.get("/metrics").status_code == 404
+    app = create_app(tmp_path, start_worker=False, enable_metrics=True)
+    with TestClient(app) as client:
+        assert (
+            client.post("/v1/jobs", files={"file": ("fixture.pdf", pdf_bytes)}).status_code == 202
+        )
+        response = client.get("/metrics")
+        assert response.status_code == 200
+        assert 'trueparse_jobs{state="queued"} 1' in response.text
+        assert 'trueparse_jobs{state="failed"} 0' in response.text
+
+
 def test_body_budget_precedes_multipart_parsing(tmp_path):
     from trueparse.server import BodyLimit
 
@@ -45,8 +60,8 @@ def test_api_batch_lifecycle_and_exports(tmp_path, pdf_bytes):
             time.sleep(0.05)
         assert batch["counts"]["succeeded"] == 2
         job_id = batch["jobs"][0]["id"]
-        assert client.get(f"/v1/jobs/{job_id}/result").json()["schema_version"] == "0.2.0"
-        assert client.get(f"/v1/jobs/{job_id}/export?format=text").status_code == 422
+        assert client.get(f"/v1/jobs/{job_id}/result").json()["schema_version"] == "0.4.0"
+        assert "Revenue" in client.get(f"/v1/jobs/{job_id}/export?format=text").text
         text_json = client.get(f"/v1/jobs/{job_id}/export?format=json&view=text").json()
         assert "Revenue" in text_json["pages"][0]["text"]
         assert client.get(f"/v1/jobs/{job_id}/export?format=markdown&view=text").status_code == 422

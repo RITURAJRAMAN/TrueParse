@@ -7,6 +7,34 @@ from .glyphs import apply_word_joins
 from .numbers import reconstruct_numeric_line
 
 
+def link_continued_tables(pages):
+    def signature(table):
+        if table.header_status != "heuristic" or table.header_rows != [0]:
+            return None
+        labels = [
+            (cell.column, " ".join(cell.display_text.casefold().split()), cell.col_span)
+            for cell in table.cells
+            if cell.row == 0
+        ]
+        return (table.column_count, tuple(labels)) if all(label for _, label, _ in labels) else None
+
+    for previous, current in zip(pages, pages[1:]):
+        if current.index != previous.index + 1 or not previous.tables or not current.tables:
+            continue
+        tail = max(previous.tables, key=lambda table: table.bbox[3])
+        head = min(current.tables, key=lambda table: table.bbox[1])
+        expected = signature(tail)
+        if (
+            expected
+            and signature(head) == expected
+            and tail.bbox[3] >= previous.height * 0.75
+            and head.bbox[1] <= current.height * 0.25
+            and abs(tail.bbox[0] - head.bbox[0]) <= 6
+            and abs(tail.bbox[2] - head.bbox[2]) <= 6
+        ):
+            head.continues_table_id = tail.id
+
+
 def reconstruct_table(candidate, page, native_words, chars, edges, context, unit, origin, table_id):
     boxes = [tuple(round(v, 3) for v in box) for box in candidate.cells]
     xs = sorted({v for box in boxes for v in (box[0], box[2])})
@@ -17,9 +45,11 @@ def reconstruct_table(candidate, page, native_words, chars, edges, context, unit
     if rows > 500 or columns > 100 or rows * columns > 10000:
         raise ValueError("Grid budget exceeded")
     grid, cell_specs = {}, []
+    x_indices = {value: index for index, value in enumerate(xs)}
+    y_indices = {value: index for index, value in enumerate(ys)}
     for index, box in enumerate(boxes):
-        col, row = xs.index(box[0]), ys.index(box[1])
-        colspan, rowspan = xs.index(box[2]) - col, ys.index(box[3]) - row
+        col, row = x_indices[box[0]], y_indices[box[1]]
+        colspan, rowspan = x_indices[box[2]] - col, y_indices[box[3]] - row
         for r in range(row, row + rowspan):
             for c in range(col, col + colspan):
                 if (r, c) in grid:

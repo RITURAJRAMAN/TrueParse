@@ -99,7 +99,7 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Install smoke-test dependencies
         run: python -m pip install httpx reportlab
-      - name: Exercise job submission and every export on the candidate image
+      - name: Exercise job submission, metrics and document exports on the candidate image
         run: |
           python -c "from reportlab.pdfgen.canvas import Canvas; c=Canvas('smoke.pdf'); c.drawString(72,720,'Invoice total 123.45 USD'); c.save()"
           python tools/verify_container.py --image trueparse:validation --pdf smoke.pdf --mode ${{ matrix.preset }} --job-timeout 1800

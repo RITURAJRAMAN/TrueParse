@@ -1,5 +1,6 @@
 """Install built wheels into temporary clean venvs; verify import and parse behavior."""
 
+import argparse
 import json
 import os
 import subprocess
@@ -19,6 +20,10 @@ def run(*args, cwd):
 def main():
     from reportlab.pdfgen.canvas import Canvas
 
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine-dist", type=Path, default=ROOT / "dist")
+    parser.add_argument("--client-dist", type=Path, default=ROOT / "dist/client")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="trueparse-wheel-") as temporary:
         directory = Path(temporary)
         source = directory / "input.pdf"
@@ -28,16 +33,18 @@ def main():
         for name, wheel, script in (
             (
                 "engine",
-                current_wheel(ROOT, ROOT / "dist"),
-                "import sys; from trueparse import Parser; "
+                current_wheel(ROOT, args.engine_dist.resolve()),
+                "import sys; from trueparse import ExportSpec, Parser; "
                 "assert 'fastapi' not in sys.modules; "
                 "r=Parser().parse('input.pdf'); "
-                "assert r.document.pages[0].blocks[0].raw_text == 'Installed wheel works.'",
+                "assert r.document.schema_version == '0.4.0'; "
+                "assert r.render(ExportSpec(format='text')).strip() == 'Installed wheel works.'",
             ),
             (
                 "client",
-                current_wheel(ROOT / "packages/client", ROOT / "dist/client"),
-                "import importlib.util; import trueparse_client; "
+                current_wheel(ROOT / "packages/client", args.client_dist.resolve()),
+                "import importlib.util; from trueparse_client import APIError, TrueParseClient; "
+                "assert callable(TrueParseClient.download); "
                 "assert importlib.util.find_spec('trueparse') is None; "
                 "assert importlib.util.find_spec('pdfplumber') is None; "
                 "assert importlib.util.find_spec('fastapi') is None",

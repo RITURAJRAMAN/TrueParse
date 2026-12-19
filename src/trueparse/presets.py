@@ -5,7 +5,7 @@ from typing import Literal
 
 from .exceptions import InputError
 
-Mode = Literal["native", "glmocr", "paddleocr", "zeroocr", "docling"]
+Mode = Literal["native", "glmocr", "paddleocr", "zeroocr", "docling", "auto"]
 
 
 @dataclass(frozen=True)
@@ -31,9 +31,10 @@ PRESETS = {
     "paddleocr": ("paddleocr_pipeline",),
     "zeroocr": ("doclayout-yolo",),
 }
+PARSE_MODES = (*PRESETS, "auto")
 
 
 def validate_mode(mode):
-    if not isinstance(mode, str) or mode not in PRESETS:
-        raise InputError("mode must be one of: " + ", ".join(PRESETS))
+    if not isinstance(mode, str) or mode not in PARSE_MODES:
+        raise InputError("mode must be one of: " + ", ".join(PARSE_MODES))
     return mode

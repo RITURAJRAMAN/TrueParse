@@ -8,8 +8,8 @@ from pydantic import ValidationError
 from trueparse import ExportSpec, Parser
 
 
-@pytest.mark.parametrize("format", ["text", "txt", "csv", "html", "xml"])
-def test_only_markdown_and_json_formats_are_accepted(format):
+@pytest.mark.parametrize("format", ["txt", "xml"])
+def test_unknown_formats_are_rejected(format):
     with pytest.raises(ValidationError):
         ExportSpec(format=format)
 
@@ -38,12 +38,24 @@ def test_markdown_cannot_accept_json_view():
         ExportSpec(format="markdown", view="layout")
 
 
-def test_cli_rejects_plain_text():
+def test_cli_writes_plain_text(tmp_path, pdf_bytes):
+    source = tmp_path / "source.pdf"
+    source.write_bytes(pdf_bytes)
     result = subprocess.run(
-        [sys.executable, "-m", "trueparse", "parse", "unused.pdf", "--format", "text"],
+        [
+            sys.executable,
+            "-m",
+            "trueparse",
+            "parse",
+            str(source),
+            "--format",
+            "text",
+            "--output",
+            str(tmp_path),
+        ],
         capture_output=True,
         text=True,
         timeout=10,
     )
-    assert result.returncode == 2
-    assert "invalid choice" in result.stderr
+    assert result.returncode == 0, result.stderr
+    assert "Revenue" in (tmp_path / "0001-source.txt").read_text(encoding="utf-8")

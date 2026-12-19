@@ -174,6 +174,31 @@ def test_running_cancellation(tmp_path, pdf_bytes):
         worker.stop()
 
 
+def test_cancel_discards_unpublished_result(tmp_path, pdf_bytes, monkeypatch):
+    store = JobStore(tmp_path)
+    job = store.submit([("test", pdf_bytes)], ParseConfig())
+    worker = JobWorker(store)
+    original = worker._terminate
+    created = []
+
+    def terminate():
+        if worker.child and not created:
+            (tmp_path / job["id"] / "result-1.json").write_text("{}", encoding="utf-8")
+            created.append(True)
+        original()
+
+    monkeypatch.setattr(worker, "_terminate", terminate)
+    worker.start()
+    try:
+        wait_for(store, job["id"], {"running"})
+        store.cancel(job["id"])
+        assert wait_for(store, job["id"])["state"] == "cancelled"
+        assert created and not (tmp_path / job["id"] / "result-1.json").exists()
+        assert (tmp_path / job["id"] / "source.pdf").exists()
+    finally:
+        worker.stop()
+
+
 def test_worker_timeout_and_exclusive_coordinator(tmp_path, pdf_bytes):
     store = JobStore(tmp_path)
     job = store.submit([("test", pdf_bytes)], ParseConfig())

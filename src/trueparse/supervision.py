@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import sqlite3
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -16,7 +17,9 @@ from .limits import (
     DEFAULT_JOB_TIMEOUT,
     DEFAULT_WORKER_MEMORY_MB,
 )
-from .processes import kill_process_tree, process_tree_rss
+from .processes import kill_process_tree, process_tree_cpu, process_tree_rss
+from .storage import checked_path, job_directory, managed_files
+from .worker_isolation import TEMP_KEYS
 
 if TYPE_CHECKING:
     from .jobs import JobStore
@@ -35,6 +38,7 @@ class JobWorker:
         cache_dir=None,
         device="auto",
         max_memory_mb=DEFAULT_WORKER_MEMORY_MB,
+        max_cpu_seconds=None,
     ):
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be finite and positive")
@@ -43,13 +47,19 @@ class JobWorker:
         self.store, self.timeout = store, timeout
         self.cache_dir = str(Path(cache_dir).resolve()) if cache_dir else None
         self.device, self.max_memory_mb = device, max_memory_mb
+        if max_cpu_seconds is not None and (
+            not math.isfinite(max_cpu_seconds) or max_cpu_seconds <= 0
+        ):
+            raise ValueError("max_cpu_seconds must be finite and positive")
+        self.max_cpu_seconds = max_cpu_seconds
+        self.scratch = None
         self.stop_event = threading.Event()
         self.thread = self.lock = self.child = None
 
     def start(self):
         if self.lock is not None:
             raise RuntimeError("Coordinator is already started")
-        self.lock = (self.store.root / "coordinator.lock").open("a+b")
+        self.lock = checked_path(self.store.root / "coordinator.lock", missing_ok=True).open("a+b")
         try:
             self.lock.write(b"0")
             self.lock.flush()
@@ -94,10 +104,22 @@ class JobWorker:
 
     def _terminate(self):
         child, self.child = self.child, None
-        if child:
-            kill_process_tree(child)
-            if child.stdin:
-                child.stdin.close()
+        scratch, self.scratch = self.scratch, None
+        try:
+            if child:
+                kill_process_tree(child)
+                if child.stdin:
+                    child.stdin.close()
+        finally:
+            if scratch:
+                scratch.cleanup()
+
+    def _discard_unpublished(self, job):
+        """Remove files for a terminated attempt while preserving the original input."""
+        directory = job_directory(self.store.root, job["id"])
+        for path in managed_files(directory, strict=True):
+            if path.name not in {"source.pdf", ".trueparse-job"}:
+                path.unlink(missing_ok=True)
 
     def stop(self):
         self.stop_event.set()
@@ -116,6 +138,8 @@ class JobWorker:
         if self.child and self.child.poll() is None:
             return
         self._terminate()
+        self.scratch = tempfile.TemporaryDirectory(prefix=".worker-", dir=self.store.root)
+        env = {**os.environ, **dict.fromkeys(TEMP_KEYS, self.scratch.name)}
         self.child = subprocess.Popen(
             [
                 sys.executable,
@@ -130,6 +154,7 @@ class JobWorker:
             stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
+            env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
@@ -137,18 +162,30 @@ class JobWorker:
         import psutil
 
         try:
+            next_cleanup = 0.0
             while not self.stop_event.is_set():
+                if self.store.retention_seconds is not None and time.monotonic() >= next_cleanup:
+                    next_cleanup = time.monotonic() + 60
+                    try:
+                        self.store.cleanup(self.store.retention_seconds)
+                    except (OSError, sqlite3.OperationalError):
+                        LOGGER.warning("Could not expire job artifacts. Cleanup will retry.")
                 job = self._claim()
                 if job is None:
                     self.stop_event.wait(0.1)
                     continue
                 if job["mode"] not in self.store.enabled_modes:
-                    self.store.finish(job["id"], "failed", "MODE_DISABLED")
+                    self.store.finish(job["id"], "failed", "MODE_DISABLED", attempt=job["attempt"])
                     continue
                 result_name = f"result-{job['attempt']}.json"
-                completion = self.store.root / job["id"] / f"complete-{job['attempt']}.json"
                 try:
+                    directory = job_directory(self.store.root, job["id"])
+                    completion = directory / f"complete-{job['attempt']}.json"
                     self._ensure_child()
+                    cpu_start = (
+                        process_tree_cpu(self.child.pid) if self.max_cpu_seconds is not None else {}
+                    )
+                    cpu_observed = {}
                     self.child.stdin.write(
                         json.dumps(
                             {
@@ -156,6 +193,8 @@ class JobWorker:
                                 "result": result_name,
                                 "cache_dir": self.cache_dir,
                                 "device": self.device,
+                                "max_storage_bytes": self.store.max_storage_bytes,
+                                "max_result_bytes": self.store.max_result_bytes,
                             }
                         )
                         + "\n"
@@ -168,10 +207,13 @@ class JobWorker:
                         timeout = time.monotonic() - started > self.timeout
                         if cancelled or timeout or self.stop_event.is_set():
                             self._terminate()
+                            self._discard_unpublished(job)
                             if cancelled:
-                                self.store.finish(job["id"], "cancelled")
+                                self.store.finish(job["id"], "cancelled", attempt=job["attempt"])
                             elif not self.stop_event.is_set():
-                                self.store.finish(job["id"], "failed", "TIMEOUT")
+                                self.store.finish(
+                                    job["id"], "failed", "TIMEOUT", attempt=job["attempt"]
+                                )
                             interrupted = True
                             break
                         if self.child.poll() is not None:
@@ -180,28 +222,72 @@ class JobWorker:
                             over_memory = (
                                 process_tree_rss(self.child.pid) > self.max_memory_mb * 1024 * 1024
                             )
+                            if self.max_cpu_seconds is not None:
+                                cpu_observed.update(process_tree_cpu(self.child.pid))
+                                used_cpu = sum(
+                                    max(0, seconds - cpu_start.get(identity, 0))
+                                    for identity, seconds in cpu_observed.items()
+                                )
+                                if used_cpu >= self.max_cpu_seconds:
+                                    self._terminate()
+                                    self._discard_unpublished(job)
+                                    self.store.finish(
+                                        job["id"], "failed", "CPU_LIMIT", attempt=job["attempt"]
+                                    )
+                                    interrupted = True
+                                    break
                         except psutil.NoSuchProcess:
                             raise RuntimeError("Worker exited") from None
                         if over_memory:
                             self._terminate()
-                            self.store.finish(job["id"], "failed", "MEMORY_LIMIT")
+                            self._discard_unpublished(job)
+                            self.store.finish(
+                                job["id"], "failed", "MEMORY_LIMIT", attempt=job["attempt"]
+                            )
                             interrupted = True
                             break
                         self.stop_event.wait(0.05)
                     if interrupted:
                         continue
-                    completed = json.loads(completion.read_text(encoding="utf-8"))
+                    if self.max_cpu_seconds is not None:
+                        cpu_observed.update(process_tree_cpu(self.child.pid))
+                        if (
+                            sum(
+                                max(0, seconds - cpu_start.get(identity, 0))
+                                for identity, seconds in cpu_observed.items()
+                            )
+                            >= self.max_cpu_seconds
+                        ):
+                            self._terminate()
+                            self._discard_unpublished(job)
+                            self.store.finish(
+                                job["id"], "failed", "CPU_LIMIT", attempt=job["attempt"]
+                            )
+                            continue
+                    completed = json.loads(checked_path(completion).read_text(encoding="utf-8"))
                     self.store.finish(
                         job["id"],
                         completed["state"],
                         completed.get("error"),
                         result_name if completed.get("result") else None,
+                        attempt=job["attempt"],
                     )
+                    if self.store.get(job["id"])["state"] == "cancelled":
+                        self._terminate()
+                        self._discard_unpublished(job)
+                        continue
                     if completed["state"] == "failed":
                         self._terminate()
+                        self._discard_unpublished(job)
                 except Exception:
                     self._terminate()
-                    self.store.finish(job["id"], "failed", "WORKER_FAILED")
+                    try:
+                        self._discard_unpublished(job)
+                    except OSError:
+                        LOGGER.exception(
+                            "Unable to remove unpublished artifacts for job %s", job["id"]
+                        )
+                    self.store.finish(job["id"], "failed", "WORKER_FAILED", attempt=job["attempt"])
         except sqlite3.OperationalError:
             LOGGER.error("Coordinator stopped: job database unavailable after bounded retry")
         finally:

@@ -2,15 +2,23 @@
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from .config import ParseConfig
-from .exceptions import BackendPolicyError, IdempotencyConflictError, InputError, QueueFullError
+from .config import DEFAULT_AUTO_OCR_MAX_PAGES, LEGACY_DEFAULTS, ParseConfig
+from .exceptions import (
+    BackendPolicyError,
+    IdempotencyConflictError,
+    InputError,
+    QueueFullError,
+    ResultExpiredError,
+)
+from .input import validate_pdf
 from .job_schema import initialize
 from .job_states import TERMINAL
 from .limits import (
@@ -19,15 +27,31 @@ from .limits import (
     MAX_BATCH_DOCUMENTS,
 )
 from .presets import validate_mode
+from .storage import checked_path, expire, managed_files, require_space, result_path
+
+LOGGER = logging.getLogger(__name__)
 
 
 class JobStore:
     def __init__(
-        self, root: str | Path, *, enabled_modes=("native",), max_pending_jobs=DEFAULT_PENDING_JOBS
+        self,
+        root: str | Path,
+        *,
+        enabled_modes=("native",),
+        max_pending_jobs=DEFAULT_PENDING_JOBS,
+        max_storage_bytes: int | None = None,
+        max_result_bytes: int | None = None,
+        retention_seconds: int | None = None,
     ):
         if type(max_pending_jobs) is not int or max_pending_jobs < 1:
             raise ValueError("max_pending_jobs must be a positive integer")
         self.max_pending_jobs = max_pending_jobs
+        for limit in (max_storage_bytes, max_result_bytes, retention_seconds):
+            if limit is not None and (type(limit) is not int or limit <= 0):
+                raise ValueError("Storage and retention limits must be positive integers.")
+        self.max_storage_bytes = max_storage_bytes
+        self.max_result_bytes = max_result_bytes
+        self.retention_seconds = retention_seconds
         self.enabled_modes = frozenset({"native", *(validate_mode(m) for m in enabled_modes)})
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -37,7 +61,10 @@ class JobStore:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.root / "jobs.sqlite", timeout=10)
+        path = checked_path(self.root / "jobs.sqlite", missing_ok=True)
+        for suffix in ("-wal", "-shm", "-journal"):
+            checked_path(path.with_name(path.name + suffix), missing_ok=True)
+        db = sqlite3.connect(path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             with db:
@@ -55,7 +82,7 @@ class JobStore:
         idempotency_key=None,
     ):
         # Recheck at durable admission, not only at the HTTP boundary.
-        validate_mode(mode)
+        config.validate_for_mode(mode)
         if mode not in self.enabled_modes:
             raise BackendPolicyError("Requested mode is not enabled by the server operator")
         if idempotency_key is not None and (
@@ -69,16 +96,18 @@ class JobStore:
         if sum(len(data) for _, data in inputs) > MAX_BATCH_BYTES:
             raise InputError("Batch exceeds 64 MiB.")
         for _, data in inputs:
-            if not data.startswith(b"%PDF-") or len(data) > config.max_file_bytes:
-                raise InputError("An input is not a PDF or exceeds max_file_bytes.")
+            validate_pdf(data, config.max_file_bytes)
         batch_id = uuid.uuid4().hex if batch else None
         if idempotency_key is not None:
+            options = config.model_dump(mode="json")
+            if options["auto_ocr_max_pages"] == DEFAULT_AUTO_OCR_MAX_PAGES:
+                del options["auto_ocr_max_pages"]
             fingerprint = hashlib.sha256(
                 json.dumps(
                     {
                         "batch": batch,
                         "mode": mode,
-                        "options": config.model_dump(mode="json"),
+                        "options": {**LEGACY_DEFAULTS, **options},
                         "inputs": [
                             (name, hashlib.sha256(data).hexdigest()) for name, data in inputs
                         ],
@@ -111,10 +140,14 @@ class JobStore:
                 ).fetchone()[0]
                 if pending + len(inputs) > self.max_pending_jobs:
                     raise QueueFullError("Outstanding job limit reached; retry after jobs finish")
+                require_space(
+                    self.root, self.max_storage_bytes, sum(len(data) for _, data in inputs)
+                )
                 for job_id, (_, data) in zip(ids, inputs):
                     directory = self.root / job_id
-                    directory.mkdir()
+                    directory.mkdir(mode=0o700)
                     written.append(directory)
+                    (directory / ".trueparse-job").touch()
                     with (directory / "source.pdf").open("wb") as source:
                         source.write(data)
                         source.flush()
@@ -142,6 +175,7 @@ class JobStore:
         except Exception:
             for directory in written:
                 (directory / "source.pdf").unlink(missing_ok=True)
+                (directory / ".trueparse-job").unlink(missing_ok=True)
                 directory.rmdir()
             raise
         return self.batch(batch_id) if batch_id else self.get(ids[0])
@@ -179,8 +213,9 @@ class JobStore:
         with self.connect() as db:
             db.execute(
                 "UPDATE jobs SET state=CASE WHEN state='queued' THEN 'cancelled' "
-                "ELSE 'cancel_requested' END WHERE id=? AND state IN ('queued','running')",
-                (job_id,),
+                "ELSE 'cancel_requested' END,finished=CASE WHEN state='queued' THEN ? ELSE finished END "
+                "WHERE id=? AND state IN ('queued','running')",
+                (time.time(), job_id),
             )
         return self.get(job_id)
 
@@ -191,19 +226,40 @@ class JobStore:
                 raise KeyError(batch_id)
             db.execute(
                 "UPDATE jobs SET state=CASE WHEN state='queued' THEN 'cancelled' "
-                "ELSE 'cancel_requested' END WHERE batch_id=? AND state IN ('queued','running')",
-                (batch_id,),
+                "ELSE 'cancel_requested' END,finished=CASE WHEN state='queued' THEN ? ELSE finished END "
+                "WHERE batch_id=? AND state IN ('queued','running')",
+                (time.time(), batch_id),
             )
         return self.batch(batch_id)
 
     def recover(self):
         # Only called after obtaining exclusive ownership of this data directory.
         with self.connect() as db:
-            db.execute("UPDATE jobs SET state='cancelled' WHERE state='cancel_requested'")
+            db.execute("BEGIN IMMEDIATE")
+            interrupted = db.execute(
+                "SELECT id FROM jobs WHERE state IN ('running','cancel_requested')"
+            ).fetchall()
+            for job in interrupted:
+                for item in managed_files(self.root / job["id"], strict=True):
+                    if item.name not in {"source.pdf", ".trueparse-job"}:
+                        item.unlink(missing_ok=True)
+            db.execute(
+                "UPDATE jobs SET state='cancelled',finished=? WHERE state='cancel_requested'",
+                (time.time(),),
+            )
             db.execute(
                 "UPDATE jobs SET state=CASE WHEN attempt>=3 THEN 'failed' ELSE 'queued' "
                 "END, error='INTERRUPTED' WHERE state='running'"
             )
+            for directory in self.root.iterdir():
+                files = list(managed_files(directory))
+                if (
+                    any(file.name == ".trueparse-job" for file in files)
+                    and db.execute("SELECT id FROM jobs WHERE id=?", (directory.name,)).fetchone()
+                    is None
+                ):
+                    for item in sorted(files, key=lambda file: file.name == ".trueparse-job"):
+                        item.unlink(missing_ok=True)
 
     def claim(self):
         with self.connect() as db:
@@ -218,21 +274,68 @@ class JobStore:
                 (row["id"],),
             )
             claimed = dict(db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone())
+        LOGGER.info(
+            "job_started id=%s mode=%s attempt=%d",
+            claimed["id"],
+            claimed["mode"],
+            claimed["attempt"],
+        )
         return claimed
 
-    def finish(self, job_id, state, error=None, result=None):
+    def finish(self, job_id, state, error=None, result=None, *, attempt=None):
+        if state not in TERMINAL:
+            raise ValueError("Job completion requires a terminal state.")
         with self.connect() as db:
-            db.execute(
+            updated = db.execute(
                 "UPDATE jobs SET state=CASE WHEN state='cancel_requested' THEN 'cancelled' "
-                "ELSE ? END,error=?,result=? WHERE id=? AND state IN ('running','cancel_requested')",
-                (state, error, result, job_id),
+                "ELSE ? END,error=CASE WHEN state='cancel_requested' THEN NULL ELSE ? END,"
+                "result=CASE WHEN state='cancel_requested' THEN NULL ELSE ? END,finished=? "
+                "WHERE id=? AND state IN ('running','cancel_requested') AND (? IS NULL OR attempt=?)",
+                (state, error, result, time.time(), job_id, attempt, attempt),
+            )
+            row = (
+                db.execute(
+                    "SELECT state,mode,attempt,created,finished FROM jobs WHERE id=?", (job_id,)
+                ).fetchone()
+                if updated.rowcount
+                else None
+            )
+        if row is not None:
+            LOGGER.info(
+                "job_finished id=%s mode=%s attempt=%d state=%s elapsed_ms=%d",
+                job_id,
+                row["mode"],
+                row["attempt"],
+                row["state"],
+                max(0, round((row["finished"] - row["created"]) * 1000)),
             )
 
+    def state_counts(self):
+        with self.connect() as db:
+            rows = db.execute("SELECT state,COUNT(*) AS count FROM jobs GROUP BY state").fetchall()
+        counts = dict.fromkeys(sorted(TERMINAL | {"queued", "running", "cancel_requested"}), 0)
+        counts.update({row["state"]: row["count"] for row in rows if row["state"] in counts})
+        return counts
+
+    def cleanup(self, age_seconds, *, dry_run=False, reuse_keys=False):
+        if type(age_seconds) is not int or age_seconds < 0:
+            raise ValueError("Minimum age must be a nonnegative integer.")
+        return expire(self, age_seconds, dry_run=dry_run, reuse_keys=reuse_keys)
+
     def result(self, job_id):
-        job = self.get(job_id)
-        if job["state"] not in {"succeeded", "partial", "failed"} or not job["result"]:
-            raise ValueError("Result is not available.")
-        return json.loads((self.root / job_id / job["result"]).read_text(encoding="utf-8"))
+        with ExitStack() as files:
+            with self.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+                if job is None:
+                    raise KeyError(job_id)
+                if job["purged"] is not None:
+                    raise ResultExpiredError("Job artifacts have expired.")
+                if job["state"] not in {"succeeded", "partial", "failed"} or not job["result"]:
+                    raise ValueError("Result is not available.")
+                path = result_path(self.root, job_id, job["result"])
+                stream = files.enter_context(path.open(encoding="utf-8"))
+            return json.load(stream)
 
 
 from .supervision import JobWorker  # noqa: E402, F401 — stable import path

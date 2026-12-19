@@ -2,7 +2,7 @@
 
 Offline PDF extraction for Python applications and local HTTP services.
 
-- **Outputs:** Markdown and JSON.
+- **Outputs:** Markdown, JSON, plain text, HTML, JSONL, native table CSV and optional XLSX.
 - **Default:** Native parsing; optional local OCR and layout models.
 - **Release:** `2.0.0b1` (unpublished). See the [changelog](CHANGELOG.md) for migration notes.
 
@@ -19,6 +19,7 @@ Run these commands from the repository checkout. The base package requires Pytho
 | PaddleOCR-VL | `pip install ".[paddleocr]"` | `trueparse parse report.pdf --mode paddleocr --format markdown` | PaddleOCR-VL 1.6 recognition and layout |
 | ZeroOCR | `pip install ".[zeroocr]"` | `trueparse parse report.pdf --mode zeroocr --format markdown` | Native text plus DocLayout detection; no OCR |
 | Docling | `pip install ".[docling]"` | `trueparse parse report.pdf --mode docling --format markdown` | Docling layout, OCR, and tables |
+| Automatic | `pip install ".[docling]"` and `trueparse prepare docling` | `trueparse parse report.pdf --mode auto --format markdown` | Native extraction with local OCR. Pages with usable native text retain it and keep available OCR as an alternative |
 
 - Add `server` for HTTP: `pip install ".[server]"` or `pip install ".[server,glmocr]"`.
 - After publication, pin the beta explicitly: `pip install "trueparse[paddleocr]==2.0.0b1"`.
@@ -71,6 +72,9 @@ with Parser() as parser:
 | Output | Request | Contents |
 | --- | --- | --- |
 | Markdown | `ExportSpec(format="markdown")` | Logical reading order and tables; not a pixel-perfect PDF replica |
+| Text, HTML, JSONL | `ExportSpec(format="text")` (or `"html"`, `"jsonl"`) | Readable or page-oriented exports |
+| CSV | `ExportSpec(format="csv", table_id=...)` | A single native table |
+| XLSX | `ExportSpec(format="xlsx")` | Native tables as worksheets. Install `trueparse[xlsx]` and use `result.export()` |
 | Layout JSON | `ExportSpec(view="layout")` | Full extraction evidence |
 | Structured JSON | `ExportSpec(view="structured")` | Ordered elements with geometry or the upstream provider document |
 | Text JSON | `ExportSpec(view="text")` | Text in JSON; not a standalone text file |
@@ -238,8 +242,15 @@ or HTTP 503 for other storage/database availability problems.
 
 ## Storage
 
-Users control all accepted job data and model caches. TrueParse does not enforce
-disk quotas, expire accepted jobs, or provide retention/deletion policies.
+See the [deployment runbook](docs/Deployment.md) for upgrade, rollback and
+release verification.
+
+Use `--max-storage-bytes` to bound managed upload and result bytes,
+`--max-result-bytes` to cap each saved result, and `--retention-seconds` to
+expire artifacts of terminal jobs. All three are opt-in. SQLite metadata,
+request spooling and model caches are outside the artifact quota.
+The coordinator checks retention once a minute. Job records and batch history
+remain available after expiration.
 Use `--data-dir` for job metadata/uploads/results and `--cache-dir` (or
 `TRUEPARSE_MODEL_CACHE`) for model assets. Python accepts `Parser(cache_dir=...)`
 and `create_app(data_dir=..., cache_dir=...)`.
@@ -251,9 +262,11 @@ an already prepared cache for offline model images. Read-only prepared caches
 are supported. Job storage must be writable by container UID 10001.
 
 Stop the server before moving its data directory; preserve the SQLite database
-and job subdirectories together. Retention, backups and deletion are managed
-by the user. Rejected submissions only clean up their own unaccepted staging
-files; they do not remove previously accepted jobs.
+and job subdirectories together. Use
+`trueparse jobs --data-dir JOB_DIR cleanup --older-than-seconds 86400 --dry-run`
+to preview terminal-job expiration. Omit `--dry-run` to remove the eligible
+artifacts. Retry keys remain reserved unless cleanup runs with
+`--reuse-expired-keys`. Batch keys are reusable only after every child expires.
 
 ## Sustained-job checks
 

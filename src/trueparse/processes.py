@@ -14,6 +14,20 @@ def process_tree_rss(pid):
     return total
 
 
+def process_tree_cpu(pid):
+    import psutil
+
+    root = psutil.Process(pid)
+    samples = {}
+    for process in [root, *root.children(recursive=True)]:
+        try:
+            times = process.cpu_times()
+            samples[process.pid, process.create_time()] = times.user + times.system
+        except psutil.NoSuchProcess:
+            pass
+    return samples
+
+
 def kill_process_tree(child):
     import psutil
 

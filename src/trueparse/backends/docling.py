@@ -9,9 +9,12 @@ import io
 import json
 from importlib.metadata import PackageNotFoundError, version
 
-from ..exceptions import BackendUnavailableError, InputError
+from ..exceptions import BackendUnavailableError
+from ..exporters import provider_view
+from ..input import open_pdfium, select_pages, validate_pdf
 from ..ir import Document, Issue, Page
 from ..result import ParseResult
+from ..status import document_status
 from .bundles import prepare_pipeline_bundle
 
 ENGINE_VERSION = "2.156.0"
@@ -143,28 +146,11 @@ class DoclingBackend:
         import pypdfium2 as pdfium
         from docling_core.types.io import DocumentStream
 
-        if (
-            not isinstance(source, bytes)
-            or len(source) > self.config.max_file_bytes
-            or not source.startswith(b"%PDF-")
-        ):
-            raise InputError("Input must be PDF bytes within max_file_bytes")
-        try:
-            pdf = pdfium.PdfDocument(source)
-        except Exception as error:
-            raise InputError("Cannot open PDF for document pipeline") from error
+        validate_pdf(source, self.config.max_file_bytes)
+        pdf = open_pdfium(source)
         with pdf:
             count = len(pdf)
-            if count > self.config.max_pages:
-                raise InputError("Document exceeds max_pages")
-            selected = list(range(1, count + 1)) if page_numbers is None else page_numbers
-            if (
-                not selected
-                or any(type(n) is not int or n < 1 or n > count for n in selected)
-                or len(set(selected)) != len(selected)
-            ):
-                raise InputError("page_numbers must contain unique one-based PDF page numbers")
-            selected = sorted(selected)
+            selected = select_pages(count, self.config.max_pages, page_numbers)
             dimensions = {}
             for number in selected:
                 page = pdf[number - 1]
@@ -207,10 +193,19 @@ class DoclingBackend:
                 number = selected[number - 1]
             if number in page_issues:
                 page_issues[number].append(
-                    Issue(code="UPSTREAM_PIPELINE_ERROR", message=str(error), page_index=number - 1)
+                    Issue(
+                        code="UPSTREAM_PIPELINE_ERROR",
+                        message="Docling reported a conversion error for this page.",
+                        page_index=number - 1,
+                    )
                 )
             else:
-                document_issues.append(Issue(code="UPSTREAM_PIPELINE_ERROR", message=str(error)))
+                document_issues.append(
+                    Issue(
+                        code="UPSTREAM_PIPELINE_ERROR",
+                        message="Docling reported a document conversion error.",
+                    )
+                )
         pages = []
         for number in selected:
             present = number in output_pages
@@ -231,20 +226,18 @@ class DoclingBackend:
                     height=size.get("height", dimensions[number][1]),
                     rotation=dimensions[number][2],
                     coordinate_space="provider_defined",
-                    status="partial" if present else "failed",
                     issues=issues + page_issues[number],
                 )
             )
         return ParseResult(
             Document(
-                schema_version="0.3.0",
                 provider_schema="docling_document",
                 issues=document_issues,
                 provider_document=payload,
                 source_sha256=hashlib.sha256(source).hexdigest(),
                 page_count=count,
                 selected_page_numbers=selected,
-                status="partial" if output_pages else "failed",
+                status=document_status(pages, document_issues),
                 extraction_scope="upstream_document",
                 reading_order="provider_defined",
                 pages=pages,
@@ -279,25 +272,8 @@ def render_provider(document, spec):
             if document.manifest.get("image_assets") == "off"
             else "<!-- image -->",
         )
-    result = {
-        "schema_version": document.schema_version,
-        "view": spec.view,
-        "source_sha256": document.source_sha256,
-        "status": document.status,
-        "page_count": document.page_count,
-        "selected_page_numbers": document.selected_page_numbers,
-        "provider_schema": document.provider_schema,
-        "manifest": document.manifest,
-        "issues": [issue.model_dump() for issue in document.issues],
-    }
-    if spec.view == "structured":
-        result["document"] = document.provider_document
-        result["pages"] = [
-            {"index": p.index, "status": p.status, "issues": [i.model_dump() for i in p.issues]}
-            for p in document.pages
-        ]
-        result["omissions"] = []
-    else:
+    result = provider_view(document, spec.view)
+    if spec.view == "text":
         result["pages"] = [
             {
                 "index": p.index,

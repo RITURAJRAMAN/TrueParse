@@ -23,6 +23,7 @@ def embedded_font_widths(page, cache):
     if not needed:
         return {}
     result = {}
+    ambiguous = set()
     for reference in resolve1(page.page_obj.resources.get("Font", {})).values():
         font = resolve1(reference)
         if not font.get("BaseFont"):
@@ -35,7 +36,10 @@ def embedded_font_widths(page, cache):
             (resolve1(descendants[0]) if descendants else font).get("FontDescriptor", {})
         )
         stream_reference = descriptor.get("FontFile2")
-        key = (name, getattr(stream_reference, "objid", None))
+        if stream_reference is None:
+            ambiguous.add(name)
+            continue
+        key = (name, getattr(stream_reference, "objid", id(stream_reference)))
         if key not in cache:
             cache[key] = {}
             stream = resolve1(stream_reference)
@@ -57,8 +61,11 @@ def embedded_font_widths(page, cache):
             except (TTLibError, KeyError, ValueError):
                 # No trustworthy embedded metrics: the caller retains the raw text.
                 continue
-        result[name] = cache[key]
-    return result
+        advances = cache[key]
+        if name in result and result[name] != advances:
+            ambiguous.add(name)
+        result[name] = advances
+    return {name: widths for name, widths in result.items() if name not in ambiguous}
 
 
 def letter_context(chars, font_widths=None):
