@@ -14,7 +14,13 @@ RUN case "$PRESET" in glmocr|paddleocr|zeroocr|docling) ;; *) exit 1 ;; esac \
 ENV TRUEPARSE_MODEL_CACHE=/opt/trueparse/models \
     TRUEPARSE_ENABLED_MODES=$PRESET \
     TRUEPARSE_OFFLINE=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/tmp \
+    XDG_CACHE_HOME=/tmp/.cache \
+    HF_HOME=/tmp/.huggingface \
+    PADDLE_PDX_CACHE_HOME=/tmp/.paddlex \
+    PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True \
+    YOLO_CONFIG_DIR=/tmp/.yolo
 USER trueparse
 EXPOSE 8000
-CMD ["trueparse", "serve", "--host", "0.0.0.0", "--data-dir", "/var/lib/trueparse", "--job-timeout", "3600"]
+CMD ["trueparse", "serve", "--host", "0.0.0.0", "--data-dir", "/var/lib/trueparse", "--job-timeout", "3600", "--worker-memory-mb", "8192"]

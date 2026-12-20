@@ -22,6 +22,7 @@ def main():
     parser.add_argument("--data-dir", type=Path, help="Retain jobs in this host bind mount")
     parser.add_argument("--pages", type=int, nargs="+")
     parser.add_argument("--memory", default=None)
+    parser.add_argument("--worker-memory-mb", type=int, default=None)
     parser.add_argument("--job-timeout", type=int, default=None)
     parser.add_argument("--startup-timeout", type=int, default=180)
     parser.add_argument("--output", type=Path)
@@ -48,12 +49,14 @@ def main():
         if args.data_dir
         else ["--tmpfs", "/var/lib/trueparse:uid=10001,gid=10001,size=256m"]
     )
+    default_memory = {"native": "1g", "glmocr": "10g", "paddleocr": "8g"}.get(args.mode, "6g")
+    default_worker_mb = {"native": 4096, "glmocr": 9000, "paddleocr": 7000}.get(args.mode, 5500)
     container = docker(
         "run",
         "--detach",
         "--rm",
         "--memory",
-        args.memory or ("1g" if args.mode == "native" else "6g"),
+        args.memory or default_memory,
         "--cpus",
         "2",
         "--pids-limit",
@@ -79,7 +82,7 @@ def main():
         str(job_timeout),
         "--metrics",
         "--worker-memory-mb",
-        "4096" if args.mode == "native" else "5500",
+        str(args.worker_memory_mb or default_worker_mb),
     )
     try:
         address = docker("port", container, "8000/tcp").splitlines()[0]
@@ -194,6 +197,20 @@ def main():
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(json.dumps(summary, indent=2), encoding="utf-8")
             print(json.dumps(summary, indent=2))
+    except BaseException:
+        try:
+            print("--- Container logs (tail) ---", flush=True)
+            print(
+                subprocess.check_output(
+                    [args.docker, "logs", "--tail", "80", container],
+                    text=True,
+                    stderr=subprocess.STDOUT,
+                ),
+                flush=True,
+            )
+        except Exception:
+            pass
+        raise
     finally:
         docker("stop", container)
 
