@@ -195,19 +195,32 @@ class DoclingBackend:
         page_issues = {number: [] for number in selected}
         # Compare numeric coverage against the native layer without modifying either output.
         try:
+            from docling_core.types.doc import ContentLayer
+
             from .native import NativeBackend
 
             native = NativeBackend(self.config.model_copy(update={"errors": "continue"})).parse(
                 source, page_numbers=selected
             )
             number_pattern = re.compile(r"(?<!\w)\d+(?:[.,]\d+)*(?:%|‰)?")
+            normalize_pct = re.compile(r"\s+([%‰])")
+            audit_layers = {ContentLayer.BODY, ContentLayer.FURNITURE}
             for page in native.document.pages:
                 number = page.index + 1
                 if page.status == "failed" or number not in output_pages:
                     continue
-                native_text = " ".join(word.text for word in page.words if "(cid:" not in word.text)
+                native_text = normalize_pct.sub(
+                    r"\1",
+                    " ".join(word.text for word in page.words if "(cid:" not in word.text),
+                )
                 upstream_page = number if contiguous else selected.index(number) + 1
-                upstream_text = result.document.export_to_text(page_no=upstream_page)
+                upstream_text = normalize_pct.sub(
+                    r"\1",
+                    result.document.export_to_text(
+                        page_no=upstream_page,
+                        included_content_layers=audit_layers,
+                    ),
+                )
                 missing = Counter(number_pattern.findall(native_text)) - Counter(
                     number_pattern.findall(upstream_text)
                 )
