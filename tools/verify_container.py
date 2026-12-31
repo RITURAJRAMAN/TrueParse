@@ -16,6 +16,7 @@ def main():
     parser.add_argument("--docker", default="docker")
     parser.add_argument("--image", default="trueparse:validation")
     parser.add_argument("--mode", default="native", choices=["native", "ocr"])
+    parser.add_argument("--device", default=None, choices=["auto", "cpu", "cuda"])
     parser.add_argument("--pdf", type=Path, default=Path("data/InputPDF/Q226+Mgt+Report.pdf"))
     parser.add_argument("--data-dir", type=Path, help="Retain jobs in this host bind mount")
     parser.add_argument("--pages", type=int, nargs="+")
@@ -49,10 +50,10 @@ def main():
     )
     default_memory = {"native": "1g", "ocr": "6g"}.get(args.mode, "6g")
     default_worker_mb = {"native": 4096, "ocr": 4096}.get(args.mode, 4096)
+    device_args = ["--device", args.device] if args.device else []
     container = docker(
         "run",
         "--detach",
-        "--rm",
         "--memory",
         args.memory or default_memory,
         "--cpus",
@@ -74,6 +75,7 @@ def main():
         "serve",
         "--host",
         "0.0.0.0",
+        *device_args,
         "--data-dir",
         "/var/lib/trueparse",
         "--job-timeout",
@@ -202,7 +204,12 @@ def main():
             pass
         raise
     finally:
-        docker("stop", container)
+        subprocess.run(
+            [args.docker, "rm", "-f", container],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
 
 
 if __name__ == "__main__":

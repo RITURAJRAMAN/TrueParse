@@ -111,7 +111,7 @@ jobs:
       - name: Exercise job submission, metrics and document exports on the candidate image
         run: |
           python -c "from reportlab.pdfgen.canvas import Canvas; c=Canvas('smoke.pdf'); c.drawString(72,720,'Invoice total 123.45 USD'); c.save()"
-          python tools/verify_container.py --image trueparse:validation --pdf smoke.pdf --mode ${{ matrix.preset == 'native' && 'native' || 'ocr' }} --job-timeout 1800
+          python tools/verify_container.py --image trueparse:validation --pdf smoke.pdf --mode ${{ matrix.preset == 'native' && 'native' || 'ocr' }} ${{ matrix.preset == 'ocr-gpu' && '--device cuda' || '' }} --job-timeout 1800
       - name: Push the tested image
         env:
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
