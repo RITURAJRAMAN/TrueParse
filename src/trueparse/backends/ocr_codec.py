@@ -15,7 +15,7 @@ from .recognizer import OCRPageResult, PageImage
 PROVIDER_SCHEMA = "trueparse_ocr_v1"
 MARGIN_LABELS = frozenset({"header", "footer"})
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
-_SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
+_SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>.*?</script\b[^>]*>", re.IGNORECASE | re.DOTALL)
 _EVENT_ATTR_RE = re.compile(r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
 
 
