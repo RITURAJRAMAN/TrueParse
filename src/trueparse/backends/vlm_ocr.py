@@ -120,15 +120,28 @@ class _VllmGenerator:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         chunk_size: int = DEFAULT_VLLM_CHUNK_SIZE,
     ) -> None:
+        import torch
         from vllm import LLM, SamplingParams
 
         self._chunk_size = chunk_size
         self._sampling = SamplingParams(temperature=0.0, max_tokens=max_tokens)
+        has_cuda = torch.cuda.is_available()
+        dtype = (
+            "bfloat16"
+            if has_cuda and torch.cuda.is_bf16_supported(including_emulation=False)
+            else "float16"
+        )
+        total_vram_gb = (
+            torch.cuda.get_device_properties(0).total_memory / (1024**3) if has_cuda else 0.0
+        )
+        # Keep KV-cache profiling bounded on 6-8 GB cards while staying fast on larger GPUs.
+        max_model_len = max(8192, max_tokens + 2048)
+        max_num_batched_tokens = 4096 if 0 < total_vram_gb < 12 else 16384
         self._llm = LLM(
             model=str(model_dir),
-            trust_remote_code=True,
-            dtype="bfloat16",
-            max_num_batched_tokens=16384,
+            dtype=dtype,
+            max_model_len=max_model_len,
+            max_num_batched_tokens=max_num_batched_tokens,
             enable_prefix_caching=False,
             mm_processor_cache_gb=0,
             gpu_memory_utilization=0.80,

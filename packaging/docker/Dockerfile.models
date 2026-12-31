@@ -23,9 +23,13 @@ USER trueparse
 CMD ["trueparse", "serve", "--host", "0.0.0.0", "--data-dir", "/var/lib/trueparse", "--job-timeout", "3600", "--worker-memory-mb", "4096"]
 
 FROM base AS gpu
-RUN pip install --no-cache-dir ".[server,ocr-gpu]" \
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir ".[server,ocr-gpu]" \
+    && pip uninstall -y onnxruntime \
+    && pip install --no-cache-dir --force-reinstall --no-deps "onnxruntime-gpu>=1.20,<2" \
     && python -c "import importlib.util, pathlib; (pathlib.Path(importlib.util.find_spec('rapid_table').origin).parent / 'models').mkdir(parents=True, exist_ok=True)" \
     && python -m trueparse.models ocr --device cuda --cache-dir /opt/trueparse/models \
+    && rm -rf /tmp/.cache /tmp/.huggingface \
     && useradd --create-home --uid 10001 trueparse \
     && mkdir -p /var/lib/trueparse && chown trueparse:trueparse /var/lib/trueparse
 USER trueparse

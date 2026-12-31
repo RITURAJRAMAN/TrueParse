@@ -289,10 +289,11 @@ def main():
 
     parser = argparse.ArgumentParser(description="Prepare selected TrueParse model presets")
     parser.add_argument("modes", nargs="+", choices=list(PRESETS))
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
-    manager = ModelManager(args.cache_dir, offline=args.offline)
+    manager = ModelManager(args.cache_dir, device=args.device, offline=args.offline)
     try:
         for mode in args.modes:
             manager.prepare(mode)
