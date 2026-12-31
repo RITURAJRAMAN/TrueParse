@@ -85,6 +85,15 @@ jobs:
             type=raw,value=${{ matrix.preset }},enable=${{ steps.release.outputs.stable == 'true' }}
             type=raw,value=latest,enable=${{ steps.release.outputs.stable == 'true' && matrix.preset == 'native' }}
 
+      - name: Free disk space for GPU image build
+        if: matrix.preset == 'ocr-gpu'
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker system prune -af
+          df -h /
+
       - name: Build candidate locally
         uses: docker/build-push-action@v5
         with:
@@ -95,8 +104,8 @@ jobs:
           tags: trueparse:validation
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: ${{ matrix.preset == 'ocr-gpu' && '' || 'type=gha' }}
+          cache-to: ${{ matrix.preset == 'ocr-gpu' && '' || 'type=gha,mode=max' }}
       - name: Install smoke-test dependencies
         run: python -m pip install httpx reportlab
       - name: Exercise job submission, metrics and document exports on the candidate image
