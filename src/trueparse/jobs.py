@@ -10,7 +10,7 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from .config import DEFAULT_AUTO_OCR_MAX_PAGES, LEGACY_DEFAULTS, ParseConfig
+from .config import LEGACY_DEFAULTS, ParseConfig
 from .exceptions import (
     BackendPolicyError,
     IdempotencyConflictError,
@@ -100,10 +100,14 @@ class JobStore:
         batch_id = uuid.uuid4().hex if batch else None
         if idempotency_key is not None:
             options = config.model_dump(mode="json")
-            if options["auto_ocr_max_pages"] == DEFAULT_AUTO_OCR_MAX_PAGES:
-                del options["auto_ocr_max_pages"]
-            if options["docling_language"] == "en":
-                del options["docling_language"]
+            for key, default_val in (
+                ("ocr_engine", "auto"),
+                ("ocr_dpi", 150),
+                ("ocr_workers", 0),
+                ("force_ocr", False),
+            ):
+                if options.get(key) == default_val:
+                    options.pop(key, None)
             fingerprint = hashlib.sha256(
                 json.dumps(
                     {

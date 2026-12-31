@@ -94,18 +94,15 @@ class Parser:
             raise InputError("Backend returned a result for a different source document.")
         account_for_selection(result.document, page_numbers)
         manifests = [profile.inventory() for profile in profiles.values()]
+        effective_backend = (
+            "native" if mode == "ocr" and result.document.provider_schema is None else backend_id
+        )
         result.document.manifest.update(
             {
                 "mode": mode,
-                "backend": backend_id,
-                "backend_version": "3" if mode in {"docling", "paddleocr", "glmocr"} else "2",
-                "model_family": "automatic"
-                if mode == "auto"
-                else "none"
-                if mode == "native"
-                else "document_pipeline"
-                if mode in {"docling", "paddleocr", "glmocr"}
-                else "specialized",
+                "backend": effective_backend,
+                "backend_version": "4" if mode == "ocr" else "2",
+                "model_family": "unified_ocr" if mode == "ocr" else "none",
                 "model_manifests": json.dumps([m.fingerprint() for m in manifests]),
                 "model_components": json.dumps(
                     [

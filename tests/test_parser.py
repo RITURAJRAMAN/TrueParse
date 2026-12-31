@@ -134,15 +134,3 @@ def test_bad_page_metadata_does_not_abort_later_pages(monkeypatch, unit):
     assert result.document.status == "partial"
     with pytest.raises(PartialResultError):
         Parser(ParseConfig(errors="strict")).parse(stream.getvalue())
-
-
-def test_incompatible_table_policy_fails_before_model_preparation(pdf_bytes):
-    import pytest
-
-    from trueparse import ParseConfig, Parser
-    from trueparse.exceptions import InputError
-
-    with Parser(ParseConfig(tables="off"), offline=True) as parser:
-        for mode in ("paddleocr", "glmocr"):
-            with pytest.raises(InputError, match="cannot disable table"):
-                parser.parse(pdf_bytes, mode=mode)

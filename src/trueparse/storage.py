@@ -26,7 +26,8 @@ def checked_path(path: Path, *, directory=False, missing_ok=False):
     if (
         not expected(info.st_mode)
         or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-        or (not directory and info.st_nlink != 1)
+        or (not directory and info.st_nlink > 1)
+        or (not directory and info.st_nlink == 0 and not (os.name == "nt" and missing_ok))
     ):
         raise OSError("Unsafe managed storage entry.")
     return path

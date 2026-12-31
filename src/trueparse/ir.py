@@ -262,9 +262,7 @@ class Page(Record):
 class Document(Record):
     issues: list[Issue] = Field(default_factory=list)
     schema_version: Literal["0.1.0", "0.2.0", "0.3.0", "0.4.0"] = SCHEMA_VERSION
-    provider_schema: (
-        Literal["docling_document", "paddleocr_vl", "glmocr_sdk", "document_collection"] | None
-    ) = None
+    provider_schema: Literal["trueparse_ocr_v1", "document_collection"] | None = None
     provider_document: dict | None = None
     source_sha256: str
     page_count: int

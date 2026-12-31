@@ -11,9 +11,8 @@ import time
 from pathlib import Path
 
 from trueparse import ExportSpec, ParseConfig, Parser
-from trueparse.ir import Document, Issue
+from trueparse.ir import Document
 from trueparse.reconstruction.layout import horizontal_rules, reconstruct_layout
-from trueparse.reconstruction.vision_tables import reconstruct_region_table
 from trueparse.result import ParseResult
 from trueparse.status import document_status
 
@@ -45,7 +44,7 @@ def append_document(document, incoming):
         raise ValueError("Cannot merge results from different sources or providers")
     if set(document.selected_page_numbers).intersection(incoming.selected_page_numbers):
         raise ValueError("Cannot merge duplicate source pages")
-    if document.provider_schema in {"paddleocr_vl", "glmocr_sdk", "document_collection"}:
+    if document.provider_schema in {"trueparse_ocr_v1", "document_collection"}:
         document.provider_document["pages"].extend(incoming.provider_document["pages"])
         document.provider_document["pages"].sort(key=lambda p: p["page_number"])
     elif document.provider_schema is not None:
@@ -68,7 +67,7 @@ def main():
     cli.add_argument(
         "--modes",
         nargs="+",
-        choices=("native", "zeroocr", "glmocr", "paddleocr"),
+        choices=("native", "ocr"),
         default=["native"],
     )
     cli.add_argument("--output", type=Path, required=True)
@@ -138,37 +137,6 @@ def main():
                         page.tables = [
                             table for table in page.tables if table.source_region_id is None
                         ]
-                        page.issues = [
-                            issue for issue in page.issues if issue.code != "MODEL_TABLE_INVALID"
-                        ]
-                        for region in page.visual_elements:
-                            if (
-                                region.role != "table"
-                                or not region.raw_response
-                                or region.details.get("truncated")
-                            ):
-                                continue
-                            owned = {
-                                index
-                                for table in page.tables
-                                for index in table.source_word_indices
-                            }
-                            if owned.intersection(region.source_word_indices):
-                                continue
-                            try:
-                                table = reconstruct_region_table(region, page)
-                            except ValueError as error:
-                                page.issues.append(
-                                    Issue(
-                                        code="MODEL_TABLE_INVALID",
-                                        message=f"Model table rejected ({error}); source evidence retained.",
-                                        page_index=page.index,
-                                    )
-                                )
-                                page.status = "partial"
-                            else:
-                                page.tables.append(table)
-                                region.selected = False
                         reconstruct_layout(page)
                         native.close()
                         state = summary["modes"][mode]["pages"][str(page.index + 1)]
@@ -232,15 +200,12 @@ def main():
                         "recognitions": sum(e.type == "recognition" for e in page.visual_elements),
                         "issues": [issue.code for issue in page.issues],
                     }
-                    if document.provider_schema == "paddleocr_vl":
-                        snapshot = result.document.provider_document["pages"][0]["document"][
-                            "result"
-                        ]
-                        blocks = snapshot["parsing_res_list"]
+                    if document.provider_schema == "trueparse_ocr_v1":
+                        blocks = result.document.provider_document["pages"][0].get("blocks", [])
                         state["pages"][str(number)].update(
                             words=None,
                             content_blocks=len(blocks),
-                            tables=sum(b["block_label"] == "table" for b in blocks),
+                            tables=sum(b.get("label") == "table" for b in blocks),
                             regions=len(blocks),
                         )
                     state.pop("error", None)

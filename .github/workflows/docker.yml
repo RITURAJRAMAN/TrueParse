@@ -11,7 +11,7 @@ on:
       docker_tag:
         description: "Docker version tag to publish"
         required: true
-        default: "2.0.0b1"
+        default: "1.0.0"
         type: string
 
 env:
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [native, glmocr, paddleocr, zeroocr, docling]
+        preset: [native, ocr-cpu, ocr-gpu]
     permissions:
       contents: read
       packages: write
@@ -90,7 +90,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.preset == 'native' && './packaging/docker/Dockerfile.cpu' || './packaging/docker/Dockerfile.models' }}
-          build-args: PRESET=${{ matrix.preset }}
+          target: ${{ matrix.preset == 'ocr-gpu' && 'gpu' || (matrix.preset == 'ocr-cpu' && 'cpu' || '') }}
           load: true
           tags: trueparse:validation
           labels: ${{ steps.meta.outputs.labels }}
@@ -102,7 +102,7 @@ jobs:
       - name: Exercise job submission, metrics and document exports on the candidate image
         run: |
           python -c "from reportlab.pdfgen.canvas import Canvas; c=Canvas('smoke.pdf'); c.drawString(72,720,'Invoice total 123.45 USD'); c.save()"
-          python tools/verify_container.py --image trueparse:validation --pdf smoke.pdf --mode ${{ matrix.preset }} --job-timeout 1800
+          python tools/verify_container.py --image trueparse:validation --pdf smoke.pdf --mode ${{ matrix.preset == 'native' && 'native' || 'ocr' }} --job-timeout 1800
       - name: Push the tested image
         env:
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}

@@ -5,7 +5,7 @@ from typing import Literal
 
 from .exceptions import InputError
 
-Mode = Literal["native", "glmocr", "paddleocr", "zeroocr", "docling", "auto"]
+Mode = Literal["native", "ocr"]
 
 
 @dataclass(frozen=True)
@@ -17,21 +17,30 @@ class ModelDefinition:
 
 
 MODELS = {
-    "doclayout-yolo": ModelDefinition(
-        "juliozhao/DocLayout-YOLO-DocStructBench",
-        "8c3299a30b8ff29a1503c4431b035b93220f7b11",
-        "AGPL-3.0",
-        "doclayout_yolo_docstructbench_imgsz1024.pt",
+    "pp-doclayout-v3-onnx": ModelDefinition(
+        "PaddlePaddle/PP-DocLayoutV3_onnx",
+        "46bbdf188bb0a772c08aed74882ce7e51a8f1ea6",
+        "Apache-2.0",
+        "inference.onnx",
+    ),
+    "pp-lcnet-doc-ori-onnx": ModelDefinition(
+        "PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx",
+        "7330ab7039123e46af2dc03154b9969aa412c61d",
+        "Apache-2.0",
+        "inference.onnx",
+    ),
+    "paddleocr-vl-1.6": ModelDefinition(
+        "PaddlePaddle/PaddleOCR-VL-1.6",
+        "132c45f52c0a26ed5a6b2f6bd8e3985794cc27dd",
+        "Apache-2.0",
+        "model.safetensors",
     ),
 }
 PRESETS = {
     "native": (),
-    "docling": ("docling",),
-    "glmocr": ("glmocr_pipeline",),
-    "paddleocr": ("paddleocr_pipeline",),
-    "zeroocr": ("doclayout-yolo",),
+    "ocr": ("pp-doclayout-v3-onnx", "pp-lcnet-doc-ori-onnx", "ocr-cpu"),
 }
-PARSE_MODES = (*PRESETS, "auto")
+PARSE_MODES = tuple(PRESETS)
 
 
 def validate_mode(mode):

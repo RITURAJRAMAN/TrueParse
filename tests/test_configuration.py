@@ -6,8 +6,6 @@ from pydantic import ValidationError
 
 from trueparse import ParseConfig
 from trueparse.config import LEGACY_DEFAULTS, upgrade_saved_options
-from trueparse.exceptions import InputError
-from trueparse.jobs import JobStore
 from trueparse.server import create_app
 
 
@@ -21,14 +19,13 @@ def test_legacy_defaults_only_accepted_when_reading_saved_config():
     assert not set(LEGACY_DEFAULTS).intersection(ParseConfig.model_fields)
 
 
-@pytest.mark.parametrize("mode", ["glmocr", "paddleocr"])
-def test_incompatible_options_rejected_before_storage(tmp_path, pdf_bytes, mode):
-    config = ParseConfig(tables="off")
-    store = JobStore(tmp_path, enabled_modes=[mode])
-    with pytest.raises(InputError, match="cannot disable table"):
-        store.submit([("report.pdf", pdf_bytes)], config, mode=mode)
-    with store.connect() as db:
-        assert db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 0
+def test_ocr_config_defaults():
+    cfg = ParseConfig()
+    assert cfg.render_max_pixels == 4_000_000
+    assert cfg.ocr_engine == "auto"
+    assert cfg.ocr_dpi == 150
+    assert cfg.ocr_workers == 0
+    assert cfg.force_ocr is False
 
 
 def test_http_schema_and_config_match_sdk(tmp_path, pdf_bytes):

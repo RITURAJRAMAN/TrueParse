@@ -1,4 +1,4 @@
-# TrueParse v2 HTTP API
+# TrueParse HTTP API
 
 ## Start the server
 
@@ -8,8 +8,8 @@ trueparse serve
 ```
 
 The default base URL is `http://127.0.0.1:8000`. The local service does not
-require credentials. To enable a model, install its extra alongside `server`,
-then start with `trueparse serve --enable-modes paddleocr` (or the desired mode).
+require credentials. To enable OCR, install `ocr-cpu` (or `ocr-gpu` / `ocr-gpu-win`)
+alongside `server`, then start with `trueparse serve --enable-modes native ocr`.
 Omitting the request mode always selects native.
 
 The service is intended for loopback and trusted private networks. Deploy it
@@ -26,9 +26,8 @@ samples live processes and can miss short-lived subprocesses. Worker scratch
 files use a private directory under the job data root. The coordinator normally
 cleans it on exit, cancellation and timeout. After a host crash, an operator
 can remove abandoned `.worker-*` directories while the service is stopped.
-To enable automatic routing, use `trueparse serve --enable-modes auto`. Install
-the Docling extra and prepare its bundle for local OCR. With no local bundle,
-automatic mode keeps the native result and reports unresolved OCR candidates.
+To enable unified OCR routing, use `trueparse serve --enable-modes native ocr`
+and prepare the model cache with `trueparse prepare ocr`.
 
 ## Endpoints
 
@@ -63,7 +62,7 @@ document and page issues, including on successful jobs with warnings.
 | --- | --- |
 | `file` | Required PDF file for a single job |
 | `files` | Repeat this multipart field for batch uploads |
-| `mode` | `native` (default), `auto`, `glmocr`, `paddleocr`, `zeroocr`, or `docling`; must be enabled |
+| `mode` | `native` (default) or `ocr`; must be enabled |
 | `options` | Optional JSON-encoded [parse configuration](SDK_References.md#parse-configuration) |
 | `Idempotency-Key` header | Optional 1–128 visible ASCII characters; retry the same upload with the same key |
 

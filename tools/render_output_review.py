@@ -23,7 +23,7 @@ def page_markdown(document, number):
     subset = document.model_copy(deep=True)
     subset.pages = [page]
     subset.selected_page_numbers = [number]
-    if subset.provider_schema in {"paddleocr_vl", "glmocr_sdk", "document_collection"}:
+    if subset.provider_schema in {"trueparse_ocr_v1", "document_collection"}:
         subset.provider_document["pages"] = [
             entry for entry in subset.provider_document["pages"] if entry["page_number"] == number
         ]

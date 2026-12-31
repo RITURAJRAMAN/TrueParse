@@ -181,12 +181,8 @@ def render(document: Document, spec: ExportSpec) -> str:
     if document.provider_schema is not None:
         if document.provider_schema == "document_collection":
             from .backends.collection import render_provider
-        elif document.provider_schema == "glmocr_sdk":
-            from .backends.glm import render_provider
-        elif document.provider_schema == "paddleocr_vl":
-            from .backends.paddle import render_provider
         else:
-            from .backends.docling import render_provider
+            from .backends.ocr_codec import render_provider
 
         return render_provider(document, spec)
     if spec.format == "json":

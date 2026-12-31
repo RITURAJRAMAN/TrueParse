@@ -28,7 +28,8 @@ def main():
     parse.add_argument("--mode", choices=PARSE_MODES, default="native")
     parse.add_argument("--format", choices=list(EXPORT_MEDIA_TYPES), default="json")
     parse.add_argument("--table-id")
-    parse.add_argument("--docling-language", choices=["en", "ch"], default="en")
+    parse.add_argument("--ocr-engine", choices=["auto", "onnx", "vlm"], default="auto")
+    parse.add_argument("--ocr-dpi", type=int, default=150)
     parse.add_argument("--json-view", choices=["layout", "structured", "text"])
     parse.add_argument("--tables", choices=["off", "ruled", "auto"], default="ruled")
     parse.add_argument("--table-headers", choices=["off", "conservative"], default="conservative")
@@ -158,7 +159,8 @@ def main():
             tables=args.tables,
             table_headers=args.table_headers,
             image_assets=args.image_assets,
-            docling_language=args.docling_language,
+            ocr_engine=args.ocr_engine,
+            ocr_dpi=args.ocr_dpi,
         )
     except ValueError as error:
         parser.error(str(error))

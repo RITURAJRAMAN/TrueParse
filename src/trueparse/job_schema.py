@@ -31,21 +31,16 @@ def initialize(db):
             db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {declaration}")
     if "mode" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
         db.execute("ALTER TABLE jobs ADD COLUMN mode TEXT NOT NULL DEFAULT 'native'")
-        modes = {
-            "native": "native",
-            "glm-ocr": "glmocr",
-            "paddleocr-vl-1.6": "paddleocr",
-            "doclayout-yolo": "zeroocr",
-        }
         for row in db.execute("SELECT id,options,state FROM jobs").fetchall():
             options = json.loads(row["options"])
             backend = options.pop("backend", "native")
             options.pop("model_policy", None)
+            mode = "native" if backend == "native" else "ocr" if backend == "ocr" else "native"
             db.execute(
                 "UPDATE jobs SET mode=?,options=? WHERE id=?",
-                (modes.get(backend, "native"), json.dumps(options), row["id"]),
+                (mode, json.dumps(options), row["id"]),
             )
-            if backend not in modes and row["state"] not in TERMINAL:
+            if backend not in {"native", "ocr"} and row["state"] not in TERMINAL:
                 db.execute(
                     "UPDATE jobs SET state='failed',error='UNSUPPORTED_LEGACY_BACKEND' WHERE id=?",
                     (row["id"],),

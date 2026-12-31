@@ -4,7 +4,7 @@ Offline PDF extraction for Python applications and local HTTP services.
 
 - **Outputs:** Markdown, JSON, plain text, HTML, JSONL, native table CSV and optional XLSX.
 - **Default:** Native parsing; optional local OCR and layout models.
-- **Release:** `2.0.0b1` (unpublished). See the [changelog](CHANGELOG.md) for migration notes.
+- **Release:** `1.0.0`. See the [changelog](CHANGELOG.md) for migration notes.
 
 **Jump to:** [Install](#install) · [Python](#python) · [Outputs](#outputs) · [CLI](#cli) · [HTTP API](#http-api) · [Python client](#python-client) · [Docker](#docker) · [Storage](#storage)
 
@@ -14,23 +14,16 @@ Run these commands from the repository checkout. The base package requires Pytho
 
 | Mode | Install | Parse to Markdown | What it does |
 | --- | --- | --- | --- |
-| Native (default) | `pip install .` | `trueparse parse report.pdf --format markdown` | Extracts embedded PDF text and supported tables without OCR |
-| GLM-OCR | `pip install ".[glmocr]"` | `trueparse parse report.pdf --mode glmocr --format markdown` | Local OCR with a Docling fallback |
-| PaddleOCR-VL | `pip install ".[paddleocr]"` | `trueparse parse report.pdf --mode paddleocr --format markdown` | PaddleOCR-VL 1.6 recognition and layout |
-| ZeroOCR | `pip install ".[zeroocr]"` | `trueparse parse report.pdf --mode zeroocr --format markdown` | Native text plus DocLayout detection; no OCR |
-| Docling | `pip install ".[docling]"` | `trueparse parse report.pdf --mode docling --format markdown` | Docling layout, OCR, and tables |
-| Automatic | `pip install ".[docling]"` and `trueparse prepare docling` | `trueparse parse report.pdf --mode auto --format markdown` | Native extraction with local OCR. Pages with usable native text retain it and keep available OCR as an alternative |
+| Native (default) | `pip install .` | `trueparse parse report.pdf --format markdown` | Extracts embedded PDF text and supported tables without OCR (zero ML imports) |
+| OCR (CPU) | `pip install ".[ocr-cpu]"` | `trueparse parse report.pdf --mode ocr --format markdown` | Native-first router with pure ONNX `PP-DocLayoutV3` + `PP-OCRv6` + `SLANet-plus` (table crops only) |
+| OCR (GPU, Linux/Docker) | `pip install ".[ocr-gpu]"` | `trueparse parse report.pdf --mode ocr --device cuda --format markdown` | Native-first router with `PP-DocLayoutV3` ONNX + in-process `vllm.LLM` (`PaddleOCR-VL-1.6`) |
+| OCR (GPU, Windows) | `pip install ".[ocr-gpu-win]"` | `trueparse parse report.pdf --mode ocr --device cuda --format markdown` | Native-first router with `PP-DocLayoutV3` ONNX + batched `transformers` (`PaddleOCR-VL-1.6`) |
 
-- Add `server` for HTTP: `pip install ".[server]"` or `pip install ".[server,glmocr]"`.
-- After publication, pin the beta explicitly: `pip install "trueparse[paddleocr]==2.0.0b1"`.
-- Installed extras do not change the default mode.
+- Add `server` for HTTP: `pip install ".[server]"` or `pip install ".[server,ocr-cpu]"`.
+- Installed extras do not change the default mode (`native`).
 
-- First model use downloads and verifies its weights. To prefetch, run
-  `trueparse prepare glmocr`, `trueparse prepare paddleocr`,
-  `trueparse prepare zeroocr`, or `trueparse prepare docling`. Native needs no weights.
-- The same mode names work in Python (`mode=...`) and HTTP submissions
-  (multipart `mode`). For HTTP, install the extra with `server` and enable the
-  chosen mode with `trueparse serve --enable-modes MODE`.
+- First model use downloads and verifies its pinned Apache-2.0 weights via SHA-256 manifest. To prefetch, run `trueparse prepare ocr` (or `trueparse prepare ocr --device cuda` for GPU). Native needs no weights.
+- The same mode names (`native`, `ocr`) work in Python (`mode=...`) and HTTP submissions (multipart `mode`). For HTTP, install the extra with `server` and enable OCR with `trueparse serve --enable-modes native ocr`.
 
 ## Python
 
@@ -52,18 +45,18 @@ with Parser() as parser:
 | --- | --- |
 | Parse all pages | `parser.parse(path_or_bytes)` |
 | Select PDF pages | `parser.parse(path, page_numbers=[1, 3])` (one-based) |
-| Enable a model for one call | `parser.parse(path, mode="glmocr")` after installing the extra |
+| Enable OCR for one call | `parser.parse(path, mode="ocr")` after installing `ocr-cpu`, `ocr-gpu`, or `ocr-gpu-win` |
 | Process multiple PDFs | Iterate over `parser.parse_many(paths)`; input and I/O errors are yielded per file |
 | Reject partial results | `Parser(ParseConfig(errors="strict"))`; catch `PartialResultError` from `trueparse.exceptions` and inspect its `result` |
 
 - Omit `mode` for native parsing. There is no constructor or persistent mode.
 - Inspect document status and page issues before trusting partial results.
-- Use native or Docling for `tables="off"`; Paddle and GLM do not support it.
+- Use `ocr_engine="onnx"` (CPU), `ocr_engine="vlm"` (GPU), or `ocr_engine="auto"`.
 
 ### Models and caching
 
-- First use downloads and verifies the selected weights. GLM also prepares its Docling fallback.
-- Prefetch before going offline: `trueparse prepare glmocr`, then use `Parser(offline=True)`.
+- First use downloads and verifies the selected Apache-2.0 weights via SHA-256 manifest.
+- Prefetch before going offline: `trueparse prepare ocr` (or `trueparse prepare ocr --device cuda`), then use `Parser(offline=True)`.
 - Set `device`, `cache_dir`, or `TRUEPARSE_MODEL_CACHE` to control placement.
 - Reuse a parser across calls. Switching model presets evicts the previous runtime; native calls do not load or evict models. Close the parser or use a context manager.
 
@@ -79,14 +72,14 @@ with Parser() as parser:
 | Structured JSON | `ExportSpec(view="structured")` | Ordered elements with geometry or the upstream provider document |
 | Text JSON | `ExportSpec(view="text")` | Text in JSON; not a standalone text file |
 
-- All modes emit schema 0.4 records. Docling, Paddle, and GLM retain their provider documents.
-- Native handles embedded text and supported table grids. Use a recognition preset for scans.
+- All modes emit schema 0.4 records. OCR pages retain `trueparse_ocr_v1` (or `document_collection` for mixed native + OCR PDFs).
+- Native handles embedded text and supported table grids. Use `mode="ocr"` for scans and CID-broken pages.
 - Complex layouts, borderless tables, unsupported font encodings, and OCR can still produce errors.
 ## CLI
 
 ```sh
 trueparse parse report.pdf --format json --json-view structured
-trueparse parse scan.pdf --mode glmocr --format markdown
+trueparse parse scan.pdf --mode ocr --format markdown
 ```
 
 ## HTTP API
@@ -99,7 +92,7 @@ trueparse serve
 ```
 
 - Default address: `127.0.0.1:8000`. No credentials are required; this is a local service, not a hosted multi-user service.
-- To enable GLM, install `.[server,glmocr]` and run `trueparse serve --enable-modes glmocr --job-timeout 1800`. Enabled weights are prepared before readiness. Requests still default to native.
+- To enable OCR, install `.[server,ocr-cpu]` (or `.[server,ocr-gpu]` / `.[server,ocr-gpu-win]`) and run `trueparse serve --enable-modes native ocr --job-timeout 1800`. Enabled weights are prepared before readiness. Requests still default to native.
 
 | Action | Route |
 | --- | --- |
@@ -139,7 +132,7 @@ For Markdown, omit `view`. The default server address is `127.0.0.1:8000`.
 ## Python client
 
 Install the independent client with `pip install -e ./packages/client`.
-Its `submit(..., mode="glmocr")` and `submit_batch(..., mode="glmocr")`
+Its `submit(..., mode="ocr")` and `submit_batch(..., mode="ocr")`
 methods use server-side resources. Omitted mode is native.
 
 ```python
@@ -161,48 +154,44 @@ polling or cancel explicitly.
 
 ### Pull from GitHub Container Registry
 
-After the beta is published, pull the image for your mode from
+After publication, pull the image for your mode from
 `ghcr.io/riturajraman/trueparse`.
 
-| Mode | Beta tag |
+| Mode | Tag |
 | --- | --- |
-| Native | `2.0.0b1` or `2.0.0b1-native` |
-| GLM-OCR | `2.0.0b1-glmocr` |
-| PaddleOCR-VL | `2.0.0b1-paddleocr` |
-| ZeroOCR | `2.0.0b1-zeroocr` |
-| Docling | `2.0.0b1-docling` |
+| Native | `1.0.0`, `1.0.0-native`, or `latest` |
+| OCR (CPU, pure ONNX) | `1.0.0-ocr-cpu` or `ocr-cpu` |
+| OCR (GPU, vLLM + CUDA ONNX) | `1.0.0-ocr-gpu` or `ocr-gpu` |
 
 ```sh
-docker pull ghcr.io/riturajraman/trueparse:2.0.0b1-paddleocr
-docker run --rm -p 127.0.0.1:8000:8000 -v trueparse-jobs:/var/lib/trueparse ghcr.io/riturajraman/trueparse:2.0.0b1-paddleocr
+docker pull ghcr.io/riturajraman/trueparse:1.0.0-ocr-cpu
+docker run --rm -p 127.0.0.1:8000:8000 -v trueparse-jobs:/var/lib/trueparse ghcr.io/riturajraman/trueparse:1.0.0-ocr-cpu
 ```
 
-Substitute the tag you want. Model weights are bundled in their respective
-images; send the matching `mode` to use them. Requests without a mode stay
-native. Beta releases do not update `latest`.
+Substitute the tag you want. Model weights are bundled in the OCR images; send
+`mode=ocr` to use them. Requests without a mode stay native.
 
 ### Build locally from the checkout
 
 The [native Dockerfile](packaging/docker/Dockerfile.cpu) contains no model assets.
-The [model Dockerfile](packaging/docker/Dockerfile.models) accepts
-`PRESET=glmocr|paddleocr|zeroocr|docling`, installs dependencies and embeds verified
-weights during build. It starts offline with that preset enabled; requests
-still default to native. Its PyTorch build defaults to CPU; a compatible CUDA
-wheel index can be supplied through `TORCH_INDEX_URL`.
-The model image uses a 3,600-second job timeout: the native image's 120-second
-default is too short for measured multi-page local model runs. Override the
-server command when your document sizes require a different execution budget.
+The [model Dockerfile](packaging/docker/Dockerfile.models) provides `cpu`
+(pure ONNX, zero PyTorch) and `gpu` (`vllm` + `onnxruntime-gpu`) targets and
+embeds verified Apache-2.0 weights during build. It starts offline with `ocr`
+enabled; requests still default to native.
+The model images use a 3,600-second job timeout. Override the server command
+when your document sizes require a different execution budget.
 
 ```sh
 docker build -f packaging/docker/Dockerfile.cpu -t trueparse:native .
 docker run --rm -p 127.0.0.1:8000:8000 -v trueparse-jobs:/var/lib/trueparse trueparse:native
 ```
 
-For a model image, build with
-`docker build -f packaging/docker/Dockerfile.models --build-arg PRESET=paddleocr -t trueparse:paddleocr .`
-and substitute `trueparse:paddleocr` in the run command. Send `mode=paddleocr`
-when submitting jobs that need it. Keep the localhost port binding unless you
-deliberately want other hosts to reach this credential-free API.
+For an OCR image, build with
+`docker build -f packaging/docker/Dockerfile.models --target cpu -t trueparse:ocr-cpu .`
+(or `--target gpu -t trueparse:ocr-gpu .`) and substitute that tag in the run
+command. Send `mode=ocr` when submitting jobs that need it. Keep the localhost
+port binding unless you deliberately want other hosts to reach this
+credential-free API.
 
 ## Development and release status
 
@@ -214,7 +203,7 @@ ruff format --check src tests packages/client tools
 ```
 
 TrueParse's own code is [MIT licensed](LICENSE). See the [changelog](CHANGELOG.md)
-for version history. This beta has not been published.
+for version history.
 
 ## Queue admission and retry keys
 
@@ -241,9 +230,6 @@ The server reports storage-write failures as HTTP 507 for insufficient disk spac
 or HTTP 503 for other storage/database availability problems.
 
 ## Storage
-
-See the [deployment runbook](docs/Deployment.md) for upgrade, rollback and
-release verification.
 
 Use `--max-storage-bytes` to bound managed upload and result bytes,
 `--max-result-bytes` to cap each saved result, and `--retention-seconds` to
@@ -273,6 +259,6 @@ artifacts. Retry keys remain reserved unless cleanup runs with
 `python tools/soak_jobs.py report.pdf --jobs 40 --data-dir output/soak`
 runs bounded batches, retries each submission with the same key, validates
 source/mode consistency, and records worker RSS. All results remain in the
-chosen directory. Add `--mode zeroocr --cache-dir .models` to exercise model reuse.
+chosen directory. Add `--mode ocr --cache-dir .models` to exercise model reuse.
 A finite run is diagnostic evidence, not proof that all long-running workloads
 are leak-free.

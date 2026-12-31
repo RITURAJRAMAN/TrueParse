@@ -1,59 +1,58 @@
 """Backend construction boundary; the application never assembles OCR components itself."""
 
-from ..presets import PRESETS
-
 
 def build_backend(mode, config, manager, cache):
-    if mode == "auto":
-        from ..models import ModelManager
-        from .automatic import AutomaticBackend
-
-        def load_ocr(ocr_config):
-            local = ModelManager(manager.cache_dir, device=manager.device, offline=True)
-            backend, _, profiles = build_backend("docling", ocr_config, local, cache)
-            return backend, profiles
-
-        backend = AutomaticBackend(config, load_ocr)
-        return backend, "native_docling_router", backend.profiles
     if mode == "native":
         from .native import NativeBackend
 
         return NativeBackend(config), "native", {}
-    if cache.mode == mode and all(name in cache.entries for name in PRESETS[mode]):
-        profiles = cache.profiles
-    else:
-        profiles = manager.prepare(mode)
-        cache.select(mode)
-        cache.profiles = profiles
-    if mode == "docling":
-        from .docling import DoclingBackend
+    if mode == "ocr":
+        from ..models import _resolve_ocr_engine
+        from .ocr_router import OCRRouterBackend
 
-        return DoclingBackend(config, profiles["docling"], cache), "docling", profiles
-    if mode == "paddleocr":
-        from .paddle import PaddleBackend
+        selected_engine = _resolve_ocr_engine(manager.device, config.ocr_engine)
+        cache_key = f"ocr:{selected_engine}"
 
-        return (
-            PaddleBackend(config, profiles["paddleocr_pipeline"], cache),
-            "paddleocr_pipeline",
-            profiles,
-        )
-    if mode == "glmocr":
-        from .glm import GLMBackend
+        def load_recognizer(ocr_config):
+            if cache.mode == cache_key and cache_key in cache.entries:
+                engine = cache.entries[cache_key]
+                if hasattr(engine, "enable_tables"):
+                    engine.enable_tables = ocr_config.tables != "off"
+                return engine, getattr(engine, "engine_name", cache_key), cache.profiles
+            profiles = manager.prepare("ocr", ocr_engine=selected_engine)
+            cache.select(cache_key)
+            cache.profiles = profiles
+            if selected_engine == "vlm":
+                from .vlm_ocr import VlmOCREngine
 
-        return (
-            GLMBackend(config, profiles["glmocr_pipeline"], profiles["docling"], cache),
-            "glmocr_pipeline",
-            profiles,
-        )
-    from .visual import VisionBackend
+                engine = cache.acquire(
+                    cache_key,
+                    lambda: VlmOCREngine(
+                        layout_model_dir=profiles["pp-doclayout-v3-onnx"].root,
+                        orientation_model_dir=profiles["pp-lcnet-doc-ori-onnx"].root,
+                        model_dir=profiles["paddleocr-vl-1.6"].root,
+                        device="cuda" if manager.device == "auto" else manager.device,
+                    ),
+                )
+            else:
+                from .onnx_ocr import ENGINE_NAME, OnnxOCREngine
 
-    backend_id = PRESETS[mode][0]
-    return (
-        VisionBackend(
-            config,
-            profiles[backend_id],
-            runtime_cache=cache,
-        ),
-        backend_id,
-        profiles,
-    )
+                cpu_root = profiles["ocr-cpu"].root
+                engine = cache.acquire(
+                    cache_key,
+                    lambda: OnnxOCREngine(
+                        layout_model_dir=profiles["pp-doclayout-v3-onnx"].root,
+                        orientation_model_dir=profiles["pp-lcnet-doc-ori-onnx"].root,
+                        ocr_model_dir=cpu_root / "rapidocr",
+                        table_model_dir=cpu_root / "table",
+                        ocr_workers=ocr_config.ocr_workers,
+                        enable_tables=ocr_config.tables != "off",
+                    ),
+                )
+                engine.enable_tables = ocr_config.tables != "off"
+                engine.engine_name = ENGINE_NAME
+            return engine, getattr(engine, "engine_name", cache_key), profiles
+
+        backend = OCRRouterBackend(config, load_recognizer)
+        return backend, f"ocr_router_{selected_engine}", backend.profiles
+    raise ValueError(f"Unsupported mode: {mode}")

@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from .config import DEFAULT_AUTO_OCR_MAX_PAGES, EXPORT_MEDIA_TYPES, ExportSpec, ParseConfig
+from .config import EXPORT_MEDIA_TYPES, ExportSpec, ParseConfig
 from .exceptions import (
     BackendPolicyError,
     ExportError,
@@ -144,8 +144,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app):
         for mode in sorted(store.enabled_modes):
-            if mode != "auto":
-                await run_in_threadpool(manager.prepare, mode)
+            await run_in_threadpool(manager.prepare, mode)
         if start_worker:
             worker.start()
         try:
@@ -211,7 +210,6 @@ def create_app(
         if (
             config.max_file_bytes > DEFAULT_FILE_BYTES
             or config.max_pages > DEFAULT_PAGES
-            or config.auto_ocr_max_pages > DEFAULT_AUTO_OCR_MAX_PAGES
             or config.render_max_pixels > ParseConfig.model_fields["render_max_pixels"].default
         ):
             raise HTTPException(422, "Options cannot exceed server limits.")
@@ -306,7 +304,7 @@ def create_app(
             "ir_versions": ["0.1.0", "0.2.0", "0.3.0", SCHEMA_VERSION],
             "mode_schemas": {mode: SCHEMA_VERSION for mode in sorted(store.enabled_modes)},
             "native_text": True,
-            "ocr": bool(store.enabled_modes & {"glmocr", "paddleocr", "docling", "auto"}),
+            "ocr": "ocr" in store.enabled_modes,
             "tables": True,
             "table_strategies": ["off", "ruled", "auto"],
             "table_limitations": [

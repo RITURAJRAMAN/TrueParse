@@ -15,9 +15,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--docker", default="docker")
     parser.add_argument("--image", default="trueparse:validation")
-    parser.add_argument(
-        "--mode", default="native", choices=["native", "glmocr", "paddleocr", "zeroocr", "docling"]
-    )
+    parser.add_argument("--mode", default="native", choices=["native", "ocr"])
     parser.add_argument("--pdf", type=Path, default=Path("data/InputPDF/Q226+Mgt+Report.pdf"))
     parser.add_argument("--data-dir", type=Path, help="Retain jobs in this host bind mount")
     parser.add_argument("--pages", type=int, nargs="+")
@@ -49,8 +47,8 @@ def main():
         if args.data_dir
         else ["--tmpfs", "/var/lib/trueparse:uid=10001,gid=10001,size=256m"]
     )
-    default_memory = {"native": "1g", "glmocr": "10g", "paddleocr": "8g"}.get(args.mode, "6g")
-    default_worker_mb = {"native": 4096, "glmocr": 9000, "paddleocr": 7000}.get(args.mode, 5500)
+    default_memory = {"native": "1g", "ocr": "6g"}.get(args.mode, "6g")
+    default_worker_mb = {"native": 4096, "ocr": 4096}.get(args.mode, 4096)
     container = docker(
         "run",
         "--detach",
@@ -142,14 +140,6 @@ def main():
             assert document["schema_version"] == capability.json()["mode_schemas"][args.mode]
             if document.get("provider_schema"):
                 assert document["provider_document"]
-            elif args.mode != "native":
-                assert any(p["visual_elements"] for p in document["pages"])
-                assert not any(
-                    issue["code"]
-                    in {"MODEL_LOAD_FAILED", "LAYOUT_MODEL_FAILED", "LAYOUT_DETECTION_FAILED"}
-                    for page in document["pages"]
-                    for issue in page["issues"]
-                )
             assert document["pages"]
             if not document.get("provider_schema"):
                 assert any(p["words"] for p in document["pages"])

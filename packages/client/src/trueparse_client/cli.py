@@ -15,7 +15,7 @@ def main():
     parser.add_argument("--idempotency-key")
     parser.add_argument(
         "--mode",
-        choices=["native", "glmocr", "paddleocr", "zeroocr", "docling", "auto"],
+        choices=["native", "ocr"],
         default="native",
     )
     args = parser.parse_args()

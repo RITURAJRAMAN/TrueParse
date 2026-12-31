@@ -212,7 +212,10 @@ def reconstruct_layout(page):
     sizes = [word.font_size for word in page.words if word.font_size]
     body_size = median(sizes) if sizes else 10
     fonts = Counter((word.font_name or "").split("+")[-1].lower() for word in page.words)
-    body_font = fonts.most_common(1)[0][0] if fonts else ""
+    body_font, body_font_count = fonts.most_common(1)[0] if fonts else ("", 0)
+    # Corporate PDFs sometimes typeset body copy in a SemiBold/DemiBold face; avoid
+    # promoting every line to a heading or bold span when that font dominates the page.
+    body_font_is_weighted_prose = "bold" in body_font and body_font_count >= 40
     # Detector regions inform boundaries/roles even when native text wins over OCR.
     regions = sorted(
         (region for region in page.visual_elements if region.source_word_indices),
@@ -247,7 +250,11 @@ def reconstruct_layout(page):
                 region = word_region.get(part[0].index)
                 region_role = region.role.lower() if region else ""
                 font_size = median(word.font_size or body_size for word in part)
-                bold = sum("bold" in (word.font_name or "").lower() for word in part) / len(part)
+                bold = sum(
+                    "bold" in (wfont := (word.font_name or "").split("+")[-1].lower())
+                    and not (body_font_is_weighted_prose and wfont == body_font)
+                    for word in part
+                ) / len(part)
                 heavier = "light" in body_font and all(
                     (word.font_name or "").split("+")[-1].lower()
                     == body_font.replace("-light", "").replace("light", "")
@@ -365,8 +372,9 @@ def reconstruct_layout(page):
         previous_word = None
         for index in block.source_word_indices:
             word = by_index[index]
-            font = (word.font_name or "").lower()
-            bold, italic = "bold" in font, "italic" in font or "oblique" in font
+            font = (word.font_name or "").split("+")[-1].lower()
+            bold = "bold" in font and not (body_font_is_weighted_prose and font == body_font)
+            italic = "italic" in font or "oblique" in font
             separator = " " if previous_word else ""
             if previous_word and (
                 (previous_word.index, index) in pairs

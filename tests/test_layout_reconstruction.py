@@ -78,21 +78,6 @@ def test_zero_width_letters_use_glyph_evidence_and_preserve_explicit_spaces():
     assert chars[0]["x1"] == 0
 
 
-def test_merged_table_html_retains_spans_and_escapes_source_markup():
-    from trueparse.exporters import table_markdown
-    from trueparse.reconstruction.vision_tables import reconstruct_vision_table
-
-    table = reconstruct_vision_table(
-        '<table><tr><td colspan="2">&lt;script&gt;</td></tr><tr><td>A</td><td>B</td></tr></table>',
-        region_id="r",
-        bbox=(0, 0, 10, 10),
-    )
-    markdown = table_markdown(table)
-    assert '<td colspan="2">&lt;script&gt;</td>' in markdown
-    assert "<script>" not in markdown
-    assert markdown.count("<tr>") == 2
-
-
 def test_narrative_beside_a_table_preserves_each_word_once():
     stream = io.BytesIO()
     canvas = Canvas(stream, pagesize=(612, 792))
@@ -112,37 +97,6 @@ def test_narrative_beside_a_table_preserves_each_word_once():
     owned += [i for block in page.content_blocks for i in block.source_word_indices]
     assert Counter(owned) == Counter(word.index for word in page.words)
     assert result.render(ExportSpec(format="markdown")).count("Narrative") == 2
-
-
-def test_vision_table_can_replace_native_lines_only_with_full_word_coverage():
-    import pytest
-
-    from trueparse.ir import Word
-    from trueparse.reconstruction.vision_tables import bind_native_words, reconstruct_vision_table
-
-    table = reconstruct_vision_table(
-        "<table><tr><td>Metric</td><td>USD</td></tr><tr><td>Total</td><td>100</td></tr></table>",
-        region_id="r",
-        bbox=(0, 0, 100, 100),
-    )
-    words = [
-        Word(index=i, text=text, bbox=(i % 2 * 50, i // 2 * 50, i % 2 * 50 + 30, i // 2 * 50 + 10))
-        for i, text in enumerate(("Metric", "USD", "Total", "100"))
-    ]
-    bound = bind_native_words(table, words)
-    assert bound.source_word_indices == [0, 1, 2, 3]
-    assert bound.cells[0].bbox == words[0].bbox
-    swapped = table.model_copy(deep=True)
-    swapped.cells[0].raw_text, swapped.cells[1].raw_text = (
-        swapped.cells[1].raw_text,
-        swapped.cells[0].raw_text,
-    )
-    with pytest.raises(ValueError, match="geometry"):
-        bind_native_words(swapped, words)
-    with pytest.raises(ValueError, match="differs"):
-        bind_native_words(table, words[:-1])
-    with pytest.raises(ValueError, match="omits"):
-        bind_native_words(table, [*words, Word(index=4, text="extra", bbox=(0, 90, 30, 100))])
 
 
 def test_inline_styles_are_preserved_in_json_and_markdown():
@@ -191,24 +145,44 @@ def test_narrow_columns_respect_full_width_section_dividers():
     )
 
 
-def test_model_table_binding_handles_tokenization_without_changing_values():
-    import pytest
+def test_weighted_semibold_body_font_not_promoted_to_headings():
+    from trueparse.ir import Page, TextBlock, Word
+    from trueparse.reconstruction.layout import reconstruct_layout
 
-    from trueparse.ir import Word
-    from trueparse.reconstruction.vision_tables import bind_native_words, reconstruct_vision_table
-
-    words = [
-        Word(index=i, text=text, bbox=(i * 20, 0, i * 20 + 15, 10))
-        for i, text in enumerate(("TCS\u2019", "Revenue(%)", "1,234"))
-    ]
-    table = reconstruct_vision_table(
-        "<table><tr><td>TCS'</td><td>Revenue (%)</td><td>1,234</td></tr></table>",
-        region_id="r",
-        bbox=(0, 0, 100, 20),
-    )
-    bound = bind_native_words(table, words)
-    assert bound.source_word_indices == [0, 1, 2]
-    changed = table.model_copy(deep=True)
-    changed.cells[-1].raw_text = "1,235"
-    with pytest.raises(ValueError):
-        bind_native_words(changed, words)
+    words = []
+    blocks = []
+    idx = 0
+    for row in range(10):
+        line_words = ["Section", "Title"] if row == 0 else [f"word{row}_{col}" for col in range(6)]
+        font = "ABCDEF+Corp-Bold" if row == 0 else "GHIJKL+Corp-SemiBold"
+        y0 = 100.0 + row * 16.0
+        indices = []
+        for col, text in enumerate(line_words):
+            x0 = 50.0 + col * 42.0
+            words.append(
+                Word(
+                    index=idx,
+                    text=text,
+                    bbox=(x0, y0, x0 + 36.0, y0 + 8.0),
+                    font_name=font,
+                    font_size=8.0,
+                )
+            )
+            indices.append(idx)
+            idx += 1
+        blocks.append(
+            TextBlock(
+                id=f"p0:line{row}",
+                role="line",
+                raw_text=" ".join(line_words),
+                bbox=(50.0, y0, 300.0, y0 + 8.0),
+                source_word_indices=indices,
+            )
+        )
+    page = Page(index=0, width=612.0, height=792.0, rotation=0, words=words, blocks=blocks)
+    reconstruct_layout(page)
+    roles = [(b.role, b.display_text) for b in page.content_blocks]
+    assert roles[0][0] == "heading"
+    assert roles[0][1] == "Section Title"
+    assert all(role == "paragraph" for role, _ in roles[1:])
+    assert all(not span.bold for b in page.content_blocks[1:] for span in b.spans)

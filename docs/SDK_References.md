@@ -1,10 +1,10 @@
-# TrueParse v2 Python SDK
+# TrueParse Python SDK
 
 ## Install and parse
 
-From the checkout, run `pip install .` for native parsing or
-`pip install ".[glmocr]"`, `pip install ".[paddleocr]"`, `pip install ".[zeroocr]"`,
-or `pip install ".[docling]"` for the corresponding mode.
+From the checkout, run `pip install .` for native parsing, `pip install ".[ocr-cpu]"`
+for pure ONNX CPU OCR (zero PyTorch), `pip install ".[ocr-gpu]"` for Linux/Docker
+in-process `vllm` GPU OCR, or `pip install ".[ocr-gpu-win]"` for native Windows CUDA.
 
 ```python
 from trueparse import ExportSpec, Parser
@@ -31,27 +31,18 @@ with Parser() as parser:
 | `result.render(spec=None)` | Returns a string; defaults to layout JSON |
 | `result.export(spec, destination)` | Writes the requested output and returns its path |
 
-Models are selected on each call. For example, use `parser.parse("scan.pdf",
-mode="paddleocr")` after installing the Paddle extra. Native uses no weights.
-Model presets download their weights on first use; use `trueparse prepare MODE`
-and then `Parser(offline=True)` for a prepared offline cache.
+Models are selected on each call. Use `parser.parse("scan.pdf", mode="ocr")` after
+installing an OCR extra. Native uses no weights and zero ML imports. OCR downloads
+and verifies pinned Apache-2.0 weights on first use; run `trueparse prepare ocr`
+(or `trueparse prepare ocr --device cuda`) and then `Parser(offline=True)` for an
+offline cache. Use `trueparse prepare ocr --no-xet` to switch Hugging Face downloads
+to standard HTTPS. Authentication can be configured with `HF_TOKEN` or Hugging Face
+CLI login.
 
-Docling uses pinned RapidOCR ONNX models and preserves usable PDF
-text layers. Run `trueparse prepare docling` again after upgrading from a
-Torch-based bundle. Docling can omit content such as chart labels, so inspect
-its page issues and compare output with native extraction for critical data.
-Use `trueparse prepare MODE --no-xet` to switch Hugging Face downloads to
-standard HTTPS. Authentication can be configured with the `HF_TOKEN`
-environment variable or Hugging Face CLI login.
-
-`mode="auto"` starts with native extraction. It attempts OCR on failed pages,
-pages with unmapped glyphs, and image or graphics pages with little native text.
-It only uses a locally prepared Docling bundle. Prepare it with
-`trueparse prepare docling`. OCR may replace a page when it recovers usable text
-from a page with no usable native text. Pages with usable native text keep
-their native layout and retain OCR output as an alternative for review.
-Layout JSON preserves both observations. Unresolved coverage remains partial. The service applies its
-existing worker timeout to the whole job.
+`mode="ocr"` runs `NativeBackend` once, routes only scanned, CID-broken, or
+image-only pages (or all pages when `force_ocr=True`) to a single batched recognizer
+call, and preserves native pages alongside `trueparse_ocr_v1` OCR pages inside
+`document_collection` for mixed PDFs.
 
 Parallel batches use independent native worker processes and keep at most
 `workers` submitted documents in flight. Close the batch iterator to cancel
@@ -68,12 +59,14 @@ Unknown fields are rejected; the HTTP server can impose stricter limits.
 | `max_file_bytes` | 32 MiB | Maximum input size in bytes |
 | `max_pages` | 500 | Maximum source PDF pages |
 | `errors` | `continue` | Use `strict` to raise on incomplete results |
-| `tables` | `ruled` | Native table strategy. Use `auto` to also detect aligned borderless label-and-value rows. GLM and Paddle reject `off` |
+| `tables` | `ruled` | Native table strategy. Use `auto` to also detect aligned borderless label-and-value rows |
 | `table_headers` | `conservative` | Native header inference; use `off` to disable it |
-| `render_max_pixels` | 8,000,000 | Pixel budget for model paths that render pages directly |
+| `render_max_pixels` | 4,000,000 | Pixel budget for OCR page rendering |
+| `ocr_engine` | `auto` | Recognizer backend: `auto`, `onnx` (CPU), or `vlm` (GPU) |
+| `ocr_dpi` | 150 | Render DPI for OCR pages (`100`–`300`) |
+| `ocr_workers` | 0 | Worker count for CPU ONNX OCR (`0` = auto single-worker physical cores) |
+| `force_ocr` | `false` | Route all pages through OCR even when native text is usable |
 | `image_assets` | `metadata` | `off`, `metadata`, or `embedded` |
-| `auto_ocr_max_pages` | 8 | Maximum page-level OCR attempts per automatic parse. Use 0 for native analysis only |
-| `docling_language` | `en` | RapidOCR language for Docling and automatic OCR. Supports `en` and `ch` |
 
 Review page issues on partial results. In strict local mode, catch
 `trueparse.exceptions.PartialResultError` and inspect its `result`.
@@ -175,8 +168,8 @@ with TrueParseClient() as client:
 
 ```sh
 trueparse modes
-trueparse prepare paddleocr --cache-dir ./model-cache
-trueparse parse report.pdf --mode paddleocr --cache-dir ./model-cache --offline --format json --json-view structured --output ./exports
+trueparse prepare ocr --cache-dir ./model-cache
+trueparse parse report.pdf --mode ocr --cache-dir ./model-cache --offline --format json --json-view structured --output ./exports
 ```
 
 The parser CLI exits with **0** for complete results, **2** if it writes an

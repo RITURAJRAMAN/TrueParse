@@ -30,6 +30,6 @@ def test_native_reference_and_regression(tmp_path, pdf_bytes):
     assert diff["changed_pages"] == ["2"]
     assert diff["status_changed"]
     assert diff["exact_matches_delta"] == -1
-    current["mode"] = "docling"
+    current["mode"] = "ocr"
     with pytest.raises(ValueError, match="mode"):
         compare(report, current)

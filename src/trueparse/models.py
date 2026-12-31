@@ -17,13 +17,95 @@ LOGGER = logging.getLogger(__name__)
 PATTERNS = (
     "*.json",
     "*.safetensors",
+    "*.onnx",
     "*.model",
     "*.pt",
     "*.txt",
     "*.jinja",
+    "*.yml",
+    "*.yaml",
     "LICENSE*",
     "README.md",
 )
+
+OCR_CPU_BUNDLE_VERSION = "v1"
+OCR_CPU_MODEL_ID = "trueparse/ocr-cpu-ppocrv6-slanetplus"
+OCR_CPU_ASSETS = (
+    (
+        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx",
+        "rapidocr/onnx/PP-OCRv6_det_small.onnx",
+        "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
+    ),
+    (
+        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx",
+        "rapidocr/onnx/PP-OCRv6_rec_small.onnx",
+        "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884",
+    ),
+    (
+        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/cls/ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+        "rapidocr/onnx/ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+        "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
+    ),
+    (
+        "https://www.modelscope.cn/models/RapidAI/RapidTable/resolve/v2.0.0/slanet-plus.onnx",
+        "table/slanet-plus.onnx",
+        "d57a942af6a2f57d6a4a0372573c696a2379bf5857c45e2ac69993f3b334514b",
+    ),
+)
+OCR_CPU_PINNED_WEIGHTS = {rel: digest for _, rel, digest in OCR_CPU_ASSETS}
+
+
+def _resolve_ocr_engine(device: str, ocr_engine: str) -> str:
+    if ocr_engine == "onnx":
+        return "onnx"
+    if ocr_engine == "vlm":
+        return "vlm"
+    if device == "cpu":
+        return "onnx"
+    if device == "cuda":
+        return "vlm"
+    # Auto-select vlm only when vLLM is available (Linux/WSL2/Docker CUDA);
+    # native Windows transformers fallback is slower than pure ONNX CPU.
+    if (
+        importlib.util.find_spec("vllm") is not None
+        and importlib.util.find_spec("torch") is not None
+    ):
+        import torch
+
+        if torch.cuda.is_available():
+            return "vlm"
+    return "onnx"
+
+
+def _prepare_ocr_cpu_bundle(cache_root: Path, *, device: str, offline: bool):
+    from .backends.bundles import prepare_pipeline_bundle
+
+    def download(staging: Path) -> None:
+        import requests
+
+        for url, rel, expected in OCR_CPU_ASSETS:
+            dest = staging / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            response = requests.get(url, stream=True, timeout=180)
+            response.raise_for_status()
+            with dest.open("wb") as handle:
+                for chunk in response.iter_content(1024 * 1024):
+                    if chunk:
+                        handle.write(chunk)
+            if sha256_file(dest) != expected:
+                raise BackendUnavailableError(f"Checksum mismatch while downloading {rel}")
+
+    return prepare_pipeline_bundle(
+        cache_root,
+        name="ocr-cpu",
+        bundle_version=OCR_CPU_BUNDLE_VERSION,
+        model_id=OCR_CPU_MODEL_ID,
+        license_text="Apache-2.0",
+        device=device,
+        offline=offline,
+        download=download,
+        pinned_files=OCR_CPU_PINNED_WEIGHTS,
+    )
 
 
 def default_cache():
@@ -40,71 +122,27 @@ class ModelManager:
         self.device, self.offline = device, offline
         self._prepared = {}
 
-    def prepare(self, mode):
+    def prepare(self, mode, *, ocr_engine="auto"):
         validate_mode(mode)
-        if mode == "auto":
-            raise ValueError("Prepare docling to provide local OCR for automatic mode.")
         if mode == "native":
             return {}
-        if mode == "glmocr":
-            from .backends.docling import prepare_bundle as prepare_fallback
-            from .backends.glm import prepare_bundle
-
-            root = self.cache_dir if self.cache_dir is not None else default_cache()
-            try:
-                return {
-                    "glmocr_pipeline": prepare_bundle(
-                        root, device=self.device, offline=self.offline
-                    ),
-                    "docling": prepare_fallback(root, device="cpu", offline=self.offline),
-                }
-            except BackendUnavailableError:
-                raise
-            except Exception as error:
-                raise BackendUnavailableError(
-                    f"Could not prepare GLM pipeline assets: {error}"
-                ) from error
-        if mode == "paddleocr":
-            from .backends.paddle import prepare_bundle
-
-            try:
-                return {
-                    "paddleocr_pipeline": prepare_bundle(
-                        self.cache_dir if self.cache_dir is not None else default_cache(),
-                        device=self.device,
-                        offline=self.offline,
-                    )
-                }
-            except BackendUnavailableError:
-                raise
-            except Exception as error:
-                raise BackendUnavailableError(
-                    f"Could not prepare Paddle pipeline assets: {error}"
-                ) from error
-        if mode == "docling":
-            from .backends.docling import prepare_bundle
-
-            try:
-                return {
-                    "docling": prepare_bundle(
-                        self.cache_dir if self.cache_dir is not None else default_cache(),
-                        device=self.device,
-                        offline=self.offline,
-                    )
-                }
-            except BackendUnavailableError:
-                raise
-            except Exception as error:
-                raise BackendUnavailableError(
-                    f"Could not prepare Docling assets: {error}"
-                ) from error
-        required = ["torch", "doclayout_yolo", "huggingface_hub"]
-        missing = [name for name in required if importlib.util.find_spec(name) is None]
-        if missing:
-            raise BackendUnavailableError(
-                f"Install the selected preset first: pip install 'trueparse[{mode}]'. Missing: {', '.join(missing)}"
-            )
-        return {name: self._prepare_model(name) for name in PRESETS[mode]}
+        root = self.cache_dir if self.cache_dir is not None else default_cache()
+        selected_engine = _resolve_ocr_engine(self.device, ocr_engine)
+        layout_profile = self._prepare_model("pp-doclayout-v3-onnx")
+        ori_profile = self._prepare_model("pp-lcnet-doc-ori-onnx")
+        if selected_engine == "vlm":
+            rec_profile = self._prepare_model("paddleocr-vl-1.6")
+            return {
+                "pp-doclayout-v3-onnx": layout_profile,
+                "pp-lcnet-doc-ori-onnx": ori_profile,
+                "paddleocr-vl-1.6": rec_profile,
+            }
+        cpu_profile = _prepare_ocr_cpu_bundle(root, device="cpu", offline=self.offline)
+        return {
+            "pp-doclayout-v3-onnx": layout_profile,
+            "pp-lcnet-doc-ori-onnx": ori_profile,
+            "ocr-cpu": cpu_profile,
+        }
 
     def _prepare_model(self, name):
         from filelock import FileLock, Timeout

@@ -157,31 +157,20 @@ def envelope_page(envelope, number):
     if schema == "document_collection":
         entry = next(p for p in payload["pages"] if p["page_number"] == number)
         return envelope_page(entry["selected_document"], number)
-    if schema == "docling_document":
-        from docling_core.types.doc import DoclingDocument
+    if schema == "trueparse_ocr_v1":
+        from trueparse.backends.ocr_codec import render_provider
 
-        document = DoclingDocument.model_validate(payload)
-        return document.export_to_markdown(page_no=number), {
-            "tables": [
-                table
-                for table in payload.get("tables", [])
-                if any(prov["page_no"] == number for prov in table.get("prov", []))
-            ]
-        }
-    page = next(p for p in payload["pages"] if p["page_number"] == number)
-    if schema == "paddleocr_vl":
-        from trueparse.backends.paddle_codec import markdown_from_snapshot
-
-        return markdown_from_snapshot(page["document"], embed_images=False), page["document"][
-            "result"
-        ]
-    if schema == "glmocr_sdk":
-        from trueparse.backends.glm_codec import markdown_from_snapshot
-
-        return markdown_from_snapshot(page["document"], embed_images=False), page["document"][
-            "json_result"
-        ]
-    raise ValueError("Expected a complete provider document")
+        document = Document.model_validate(envelope)
+        page = next(p for p in payload["pages"] if p["page_number"] == number)
+        subset = document.model_copy(
+            update={
+                "pages": [p for p in document.pages if p.index + 1 == number],
+                "selected_page_numbers": [number],
+                "provider_document": {**payload, "pages": [page]},
+            }
+        )
+        return render_provider(subset, ExportSpec(format="markdown")), page
+    raise ValueError(f"Unsupported provider schema: {schema}")
 
 
 def assess(folder, expectations):

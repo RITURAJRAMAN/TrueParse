@@ -104,8 +104,8 @@ def test_worker_memory_limit_terminates_process(tmp_path, pdf_bytes):
 
 
 def test_disabled_queued_model_does_not_run_native(tmp_path, pdf_bytes):
-    store = JobStore(tmp_path, enabled_modes=["glmocr"])
-    job = store.submit([("test", pdf_bytes)], ParseConfig(), mode="glmocr")
+    store = JobStore(tmp_path, enabled_modes=["ocr"])
+    job = store.submit([("test", pdf_bytes)], ParseConfig(), mode="ocr")
     reopened = JobStore(tmp_path)
     worker = JobWorker(reopened)
     worker.start()
@@ -169,7 +169,9 @@ def test_legacy_job_mode_migration(tmp_path):
             ),
         )
     job = JobStore(tmp_path).get("old")
-    assert job["mode"] == "glmocr"
+    assert job["mode"] == "native"
+    assert job["state"] == "failed"
+    assert job["error"] == "UNSUPPORTED_LEGACY_BACKEND"
     assert json.loads(job["options"]) == {}
 
 

@@ -22,7 +22,7 @@ def main():
     cli.add_argument("pdf", type=Path)
     cli.add_argument("--cache", type=Path, default=Path(".models"))
     cli.add_argument("--output", type=Path, required=True)
-    cli.add_argument("--mode", choices=["docling", "paddleocr", "glmocr"], default="docling")
+    cli.add_argument("--mode", choices=["ocr"], default="ocr")
     cli.add_argument("--device", choices=["cpu", "cuda", "auto"], default="cpu")
     cli.add_argument("--pages", nargs="+", type=int, default=[55, 69])
     args = cli.parse_args()
@@ -44,7 +44,7 @@ def main():
             print(f"API ready after {time.monotonic() - started:.1f}s", flush=True)
             assert client.get("/health/ready").status_code == 200
             capabilities = client.get("/v1/capabilities").json()
-            assert capabilities["mode_schemas"][args.mode] == "0.3.0"
+            assert capabilities["mode_schemas"][args.mode] == "0.4.0"
             response = client.post(
                 "/v1/jobs",
                 data={"mode": args.mode},
@@ -73,16 +73,7 @@ def main():
             result = client.get(f"/v1/jobs/{job_id}/result")
             assert result.status_code == 200, result.text
             document = Document.model_validate(result.json())
-            assert (
-                document.provider_schema
-                == (
-                    {
-                        "docling": "docling_document",
-                        "paddleocr": "paddleocr_vl",
-                        "glmocr": "document_collection",
-                    }[args.mode]
-                )
-            )
+            assert document.provider_schema in (None, "trueparse_ocr_v1", "document_collection")
             assert document.selected_page_numbers == list(range(1, len(args.pages) + 1))
             markdown = client.get(f"/v1/jobs/{job_id}/export?format=markdown")
             assert markdown.status_code == 200

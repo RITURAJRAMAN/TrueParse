@@ -11,7 +11,7 @@ from pathlib import Path
 import psutil
 
 from trueparse import ExportSpec, Parser
-from trueparse.config import DEFAULT_AUTO_OCR_MAX_PAGES, upgrade_saved_options
+from trueparse.config import upgrade_saved_options
 from trueparse.presets import PARSE_MODES
 
 
@@ -62,7 +62,7 @@ def benchmark(source, mode, pages, cache, truth):
 
 
 def compare(previous, current):
-    default = {"auto_ocr_max_pages": DEFAULT_AUTO_OCR_MAX_PAGES, "docling_language": "en"}
+    default = {"ocr_engine": "auto", "ocr_dpi": 150, "ocr_workers": 0, "force_ocr": False}
     if {**default, **upgrade_saved_options(previous["config"])} != {
         **default,
         **upgrade_saved_options(current["config"]),

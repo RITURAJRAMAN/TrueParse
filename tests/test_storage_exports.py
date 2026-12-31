@@ -104,3 +104,53 @@ def test_saved_result_read_releases_writer_lock(tmp_path, pdf_bytes, monkeypatch
 
     monkeypatch.setattr(json, "load", read)
     assert store.result(job["id"]) == {"status": "complete"}
+
+
+def test_checked_path_handles_windows_delete_pending_shm(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    from trueparse.storage import checked_path
+
+    shm = tmp_path / "jobs.sqlite-shm"
+    shm.write_bytes(b"")
+    real_lstat = type(shm).lstat
+
+    def fake_lstat(self, *args, **kwargs):
+        info = real_lstat(self, *args, **kwargs)
+        return SimpleNamespace(
+            st_mode=info.st_mode,
+            st_nlink=0,
+            st_file_attributes=getattr(info, "st_file_attributes", 0),
+        )
+
+    monkeypatch.setattr(type(shm), "lstat", fake_lstat)
+    if os.name == "nt":
+        assert checked_path(shm, missing_ok=True) == shm
+        with pytest.raises(OSError, match="Unsafe managed storage entry"):
+            checked_path(shm, missing_ok=False)
+    else:
+        with pytest.raises(OSError, match="Unsafe managed storage entry"):
+            checked_path(shm, missing_ok=True)
+
+
+def test_checked_path_rejects_hard_link(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from trueparse.storage import checked_path
+
+    target = tmp_path / "artifact.json"
+    target.write_bytes(b"{}")
+    real_lstat = type(target).lstat
+
+    def fake_lstat(self, *args, **kwargs):
+        info = real_lstat(self, *args, **kwargs)
+        return SimpleNamespace(
+            st_mode=info.st_mode,
+            st_nlink=2,
+            st_file_attributes=getattr(info, "st_file_attributes", 0),
+        )
+
+    monkeypatch.setattr(type(target), "lstat", fake_lstat)
+    with pytest.raises(OSError, match="Unsafe managed storage entry"):
+        checked_path(target, missing_ok=True)

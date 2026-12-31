@@ -1,57 +1,36 @@
 # Changelog
 
-## [2.0.0b1] - Unreleased
-
-### Extraction results
-
-- All modes emit schema 0.4.0 with issue severity. Header inference warnings
-  alone no longer make preserved grids partial. Unverified coverage remains partial.
-- Python results expose coverage, issue counts, elapsed time and provenance.
-- Remove obsolete `vision_mode`, `vision_max_tokens` and `vision_region_timeout`
-  from new requests. Saved jobs with the old defaults remain supported.
-
-### Security
-
-- Verify cached model weights against release-pinned hashes, and verify the
-  GLM and Paddle component revision records before using their bundles.
-- Restrict ZeroOCR checkpoint loading to the exact classes required by the
-  supported checkpoint. Reprepare incompatible caches rather than bypassing validation.
+## [1.0.0] - 2026-12-31
 
 ### Added
 
-- Native PDF extraction with source geometry, reading order, and table reconstruction.
-- Optional local Docling, GLM-OCR, PaddleOCR-VL, and ZeroOCR presets. Native remains the default; model inference can use a prepared cache offline.
-- Durable local API jobs and batches with cancellation, idempotent submissions, and user-controlled storage.
-- A separate `trueparse-client` package and native or model-specific Docker builds.
-- Native-first automatic OCR with a prepared Docling bundle, bounded native
-  batch workers and native page streaming.
-- Opt-in job artifact quotas, retention and metrics.
-- Plain text, HTML, JSONL, native table CSV and optional XLSX exports.
-- Preserve usable native text during automatic OCR selection, and preserve
-  signed numeric literals in CSV.
-- Remove unpublished files before retrying interrupted jobs. Keep incomplete
-  expiration pending and release the database write lock before reading results.
-- Use a pinned ONNX RapidOCR bundle for Docling, preserve existing PDF text,
-  and report missing numeric tokens compared with the native text layer.
-- Separate aligned numeric columns in borderless tables and keep ambiguous
-  candidates as source text.
-- Retry one interrupted worker attempt when cleanup succeeds, retaining a
-  sanitized error type and process exit code for diagnosis.
-- Add portable native table IDs, a writable detector configuration directory,
-  and a `--no-xet` model preparation option.
+- Native PDF extraction with source geometry, reading order, font recovery, ruled and borderless table reconstruction, and conservative header inference (zero ML imports).
+- Unified offline `ocr` mode: runs `NativeBackend` once, routes only scanned, CID-broken, or image-only pages (or all pages when `force_ocr=True`) to a single batched recognizer call, and preserves native pages alongside `trueparse_ocr_v1` OCR pages inside `document_collection` for mixed PDFs.
+- **CPU (`ocr-cpu`)**: Pure ONNX Apache-2.0 pipeline (`PP-DocLayoutV3` ONNX + `PP-LCNet_x1_0_doc_ori` ONNX for `0°`/`90°`/`180°`/`270°` upright correction + full-page `PP-OCRv6` ONNX via `rapidocr` + `SLANet-plus` ONNX via `rapid-table` for table crops only) with zero PyTorch/PaddlePaddle imports and direct RGB/BGR `np.ndarray` handling (no PNG/base64 round-trips).
+- **GPU (`ocr-gpu` / `ocr-gpu-win`)**: In-process `PaddleOCR-VL-1.6` via embedded `vllm.LLM` with cross-page batched region generation on Linux/WSL2/Docker, plus left-padded batched `transformers` fallback (hardware `bfloat16`/`float16` + `sdpa`) on native Windows CUDA and pure-Python OTSL table decoding.
+- Canonical `trueparse_ocr_v1` provider schema (`SCHEMA_VERSION = "0.4.0"`) with zero-ML-import rendering across Markdown, JSON (`layout`/`structured`/`text`), HTML, JSONL, plain text, native table CSV, and optional XLSX.
+- Unassigned non-figure OCR line recovery and uniform blank-page fast skip in `OnnxOCREngine`, plus `tables="off"` support and strict offline fail-fast checks for missing cached ONNX assets.
+- `ParseConfig` OCR options: `ocr_engine` (`auto`/`onnx`/`vlm`), `ocr_dpi` (default `150`), `ocr_workers` (`0`), `force_ocr` (`false`), and `render_max_pixels` default `4_000_000`.
+- Durable local HTTP API (`/v1/jobs`, `/v1/batches`, `/v1/capabilities`, `/health/live`, `/health/ready`, opt-in `/metrics`) with `Idempotency-Key`, cancellation, storage quotas/retention, and isolated workers with network audit hook.
+- Independent `trueparse-client` package and CLI (`trueparse-client`), plus split `Dockerfile.cpu` and `Dockerfile.models` (`cpu` and `gpu` targets) with pre-created `rapid_table/models` for `--read-only` containers.
+
+### Security
+
+- Verify all cached model weights against release-pinned revisions and SHA-256 manifests with atomic `FileLock` preparation and strict `offline=True` enforcement.
+- All runtime models and OCR dependencies are MIT / Apache-2.0 licensed (no `AGPL-3.0` weights or packages).
+- Escape raw `<` / `<script>` markup in OCR Markdown exports, strip `<script>` blocks and `on*=` attributes in table HTML, and reject hard links, symlinks, and reparse points in managed job storage (while safely handling delete-pending Windows SQLite `-shm` entries).
 
 ### Breaking changes from 0.1.x
 
-- Use `Parser().parse(...)` and explicit export requests. Layout, structured
-  and text are JSON views. Standalone text uses `format="text"`. Page-oriented
-  JSONL is available for downstream chunking.
-- The local HTTP workflow uses jobs and batches rather than the old immediate parse endpoint. The client is installed separately, and the local server does not require an API key.
-- Model choice is explicit; installing a model extra does not change the default mode.
+- Public modes are `native` (default) and `ocr`. Legacy `glmocr`, `paddleocr`, `docling`, `zeroocr`, and `auto` modes and `doclayout-yolo` are removed.
+- Use `Parser().parse(...)` and explicit `ExportSpec` requests. Layout, structured, and text are JSON views; standalone text uses `format="text"`.
+- Removed obsolete `vision_mode`, `vision_max_tokens`, and `vision_region_timeout` options from new requests (saved jobs with old defaults remain readable).
+- Local HTTP API uses durable jobs and batches with no API key required; the client is installed separately (`trueparse-client`).
 
-### Beta limitations
+### Known limitations
 
-- Complex layout and OCR accuracy vary by document. Partial results report known issues, and layout JSON retains source evidence for review.
-- Model processing time depends on hardware and page complexity; dense pages can take several minutes.
+- Complex layouts, tiny text, and dense tables can still produce OCR errors; inspect `status`, `issues`, and layout JSON evidence.
+- CPU ONNX latency measures ~`2.57–2.93 s/page` warm on typical pages (`~4.8 s/page` on dense multi-table pages); Linux GPU (`vllm` + `onnxruntime-gpu`) throughput remains to be benchmarked on a Linux CUDA host.
 
 ## [0.1.3] - 2026-11-18
 

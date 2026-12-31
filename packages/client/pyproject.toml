@@ -4,9 +4,9 @@ build-backend = "hatchling.build"
 
 [project]
 name = "trueparse-client"
-version = "2.0.0b1"
+version = "1.0.0"
 authors = [{ name = "Rituraj Raman" }]
-classifiers = ["Development Status :: 4 - Beta"]
+classifiers = ["Development Status :: 5 - Production/Stable"]
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

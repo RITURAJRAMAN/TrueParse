@@ -7,19 +7,10 @@ def table_count(document):
         from .collection import selected_documents
 
         return sum(table_count(child) for child in selected_documents(document))
-    if document.provider_schema == "docling_document":
-        return len(payload.get("tables", []))
-    if document.provider_schema == "paddleocr_vl":
+    if document.provider_schema == "trueparse_ocr_v1":
         return sum(
-            block["block_label"] == "table"
-            for page in payload["pages"]
-            for block in page["document"]["result"]["parsing_res_list"]
-        )
-    if document.provider_schema == "glmocr_sdk":
-        return sum(
-            region["label"] == "table"
-            for page in payload["pages"]
-            for regions in page["document"]["json_result"]
-            for region in regions
+            block.get("label") == "table"
+            for page in payload.get("pages", [])
+            for block in page.get("blocks", [])
         )
     return sum(len(page.tables) for page in document.pages)

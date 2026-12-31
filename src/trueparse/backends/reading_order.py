@@ -62,18 +62,3 @@ def constrain_detector_order(boxes):
                 item["order"] = ordinal
         result.append(item)
     return result
-
-
-class OrderedLayoutPredictor:
-    """Instance-scoped adapter; no dependency files or global classes are patched."""
-
-    def __init__(self, predictor):
-        self.predictor = predictor
-
-    def __getattr__(self, name):
-        return getattr(self.predictor, name)
-
-    def __call__(self, *args, **kwargs):
-        for result in self.predictor(*args, **kwargs):
-            result["boxes"] = constrain_detector_order(result["boxes"])
-            yield result

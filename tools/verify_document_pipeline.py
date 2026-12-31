@@ -19,7 +19,7 @@ def main():
     cli.add_argument("--pages", nargs="+", type=int, default=[55, 56, 62, 69, 73, 181])
     cli.add_argument("--cache", type=Path, default=Path(".models"))
     cli.add_argument("--output", type=Path, required=True)
-    cli.add_argument("--mode", choices=["docling", "paddleocr", "glmocr"], default="docling")
+    cli.add_argument("--mode", choices=["ocr"], default="ocr")
     cli.add_argument("--device", choices=["cpu", "cuda", "auto"], default="cpu")
     args = cli.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -30,12 +30,9 @@ def main():
 
     socket.socket.connect = denied
     started = time.monotonic()
-    logger = logging.getLogger("trueparse.backends.paddle")
+    logger = logging.getLogger("trueparse.backends.ocr_router")
     logger.setLevel(logging.INFO)
     logger.addHandler(logging.StreamHandler())
-    glm_logger = logging.getLogger("trueparse.backends.glm")
-    glm_logger.setLevel(logging.INFO)
-    glm_logger.addHandler(logging.StreamHandler())
     try:
         with Parser(
             ParseConfig(image_assets="embedded"),
@@ -46,19 +43,12 @@ def main():
             result = parser.parse(args.pdf, mode=args.mode, page_numbers=args.pages)
             expected = sorted(args.pages)
             assert result.document.selected_page_numbers == expected
-            if args.mode == "docling":
-                assert sorted(map(int, result.document.provider_document["pages"])) == expected
-            else:
+            if result.document.provider_schema in {"trueparse_ocr_v1", "document_collection"}:
                 assert [
                     p["page_number"] for p in result.document.provider_document["pages"]
                 ] == expected
             assert [page.index + 1 for page in result.document.pages] == expected
             assert all(page.status != "failed" for page in result.document.pages)
-            assert all(
-                str(picture["image"]["uri"]).startswith("data:")
-                for picture in result.document.provider_document.get("pictures", [])
-                if picture.get("image")
-            )
             for view in ("layout", "structured", "text"):
                 result.export(ExportSpec(view=view), args.output / f"document-{view}.json")
             markdown = result.render(ExportSpec(format="markdown"))

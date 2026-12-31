@@ -2,13 +2,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .exceptions import InputError
 from .limits import DEFAULT_FILE_BYTES, DEFAULT_PAGES
 from .presets import Mode, validate_mode
 
 # Only used to read pre-0.4 artifacts and reproduce existing submission hashes.
 LEGACY_DEFAULTS = {"vision_mode": "auto", "vision_max_tokens": 2048, "vision_region_timeout": 120}
-DEFAULT_AUTO_OCR_MAX_PAGES = 8
 
 
 def upgrade_saved_options(options: dict) -> dict:
@@ -29,17 +27,15 @@ class ParseConfig(BaseModel):
     errors: Literal["continue", "strict"] = "continue"
     tables: Literal["off", "ruled", "auto"] = "ruled"
     table_headers: Literal["off", "conservative"] = "conservative"
-    render_max_pixels: int = Field(default=8_000_000, ge=10000, le=16_000_000)
+    render_max_pixels: int = Field(default=4_000_000, ge=10000, le=16_000_000)
+    ocr_engine: Literal["auto", "onnx", "vlm"] = "auto"
+    ocr_dpi: int = Field(default=150, ge=100, le=300)
+    ocr_workers: int = Field(default=0, ge=0, le=64)
+    force_ocr: bool = False
     image_assets: Literal["off", "metadata", "embedded"] = "metadata"
-    auto_ocr_max_pages: int = Field(default=DEFAULT_AUTO_OCR_MAX_PAGES, ge=0, le=100)
-    docling_language: Literal["en", "ch"] = "en"
 
     def validate_for_mode(self, mode: Mode) -> None:
         validate_mode(mode)
-        if mode in {"glmocr", "paddleocr"} and self.tables == "off":
-            raise InputError(
-                f"{mode} cannot disable table recognition; use native or docling instead."
-            )
 
 
 EXPORT_MEDIA_TYPES = {

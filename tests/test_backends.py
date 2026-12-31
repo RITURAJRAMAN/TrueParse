@@ -81,37 +81,44 @@ def test_mode_does_not_persist_between_calls_and_runtime_is_reused(
     manifest = model_manifest(tmp_path)
 
     class Profile:
+        root = tmp_path
+
         def inventory(self):
             return manifest
 
     loaded, closed = [], []
 
     class Resource:
+        engine_name = "fake_ocr"
+
         def __init__(self):
             loaded.append(True)
+
+        def parse_pages(self, pages):
+            return []
 
         def close(self):
             closed.append(True)
 
-    class Backend:
-        def __init__(self, config, profile, fallback_profile, runtime_cache):
-            self.config = config
-            runtime_cache.acquire("glmocr_pipeline", Resource)
-
-        def parse(self, source, *, page_numbers=None):
-            return NativeBackend(self.config).parse(source, page_numbers=page_numbers)
-
-    monkeypatch.setattr("trueparse.backends.glm.GLMBackend", Backend)
-    with Parser() as parser:
+    monkeypatch.setattr("trueparse.backends.onnx_ocr.OnnxOCREngine", lambda **kwargs: Resource())
+    with Parser(device="cpu") as parser:
         monkeypatch.setattr(
             parser._manager,
             "prepare",
-            lambda mode: {"glmocr_pipeline": Profile(), "docling": Profile()},
+            lambda mode, **kwargs: {
+                "pp-doclayout-v3-onnx": Profile(),
+                "pp-lcnet-doc-ori-onnx": Profile(),
+                "ocr-cpu": Profile(),
+            },
         )
-        assert parser.parse(pdf_bytes, mode="glmocr").document.manifest["mode"] == "glmocr"
+        assert parser.parse(pdf_bytes, mode="ocr").document.manifest["mode"] == "ocr"
         assert parser.parse(pdf_bytes).document.manifest["mode"] == "native"
-        parser.parse(pdf_bytes, mode="glmocr")
+        # Trigger recognizer load with force_ocr on a born-digital PDF.
+        ocr_config = ParseConfig(force_ocr=True, ocr_engine="onnx")
+        parser._parse_job(pdf_bytes, ocr_config, "ocr")
+        parser._parse_job(pdf_bytes, ocr_config, "ocr")
         assert loaded == [True]
+        assert NativeBackend is not None
     assert closed == [True]
 
 
@@ -137,7 +144,7 @@ def test_http_cannot_enable_models_or_use_stale_options(tmp_path, pdf_bytes):
     with TestClient(app) as client:
         capabilities = client.get("/v1/capabilities").json()
         assert capabilities["enabled_modes"] == ["native"]
-        for mode in ("glmocr", "paddleocr", "zeroocr", "unknown"):
+        for mode in ("ocr", "glmocr", "paddleocr", "zeroocr", "unknown"):
             response = client.post(
                 "/v1/jobs", files={"file": ("sample.pdf", pdf_bytes)}, data={"mode": mode}
             )
@@ -159,17 +166,17 @@ def test_server_prepares_enabled_presets_but_defaults_requests_to_native(
     monkeypatch.setattr(
         "trueparse.server.ModelManager.prepare", lambda self, mode: prepared.append(mode)
     )
-    app = create_app(tmp_path, start_worker=False, enabled_modes=["zeroocr"])
+    app = create_app(tmp_path, start_worker=False, enabled_modes=["ocr"])
     with TestClient(app) as client:
-        assert prepared == ["native", "zeroocr"]
+        assert prepared == ["native", "ocr"]
         native = client.post("/v1/jobs", files={"file": ("test.pdf", pdf_bytes)})
         assert native.status_code == 202
         assert native.json()["mode"] == "native"
         assisted = client.post(
-            "/v1/jobs", files={"file": ("test.pdf", pdf_bytes)}, data={"mode": "zeroocr"}
+            "/v1/jobs", files={"file": ("test.pdf", pdf_bytes)}, data={"mode": "ocr"}
         )
         assert assisted.status_code == 202
-        assert assisted.json()["mode"] == "zeroocr"
+        assert assisted.json()["mode"] == "ocr"
 
 
 def test_server_startup_failure_is_not_reported_ready(tmp_path, monkeypatch):
@@ -178,7 +185,7 @@ def test_server_startup_failure_is_not_reported_ready(tmp_path, monkeypatch):
             raise BackendUnavailableError("offline cache missing")
 
     monkeypatch.setattr("trueparse.server.ModelManager.prepare", failed)
-    app = create_app(tmp_path, enabled_modes=["zeroocr"])
+    app = create_app(tmp_path, enabled_modes=["ocr"])
     with pytest.raises(BackendUnavailableError, match="offline"):
         with TestClient(app):
             pass
