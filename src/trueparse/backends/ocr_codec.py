@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from html import escape
+from html.parser import HTMLParser
 
 from ..config import ExportSpec
 from ..exporters import provider_view
@@ -15,8 +16,9 @@ from .recognizer import OCRPageResult, PageImage
 PROVIDER_SCHEMA = "trueparse_ocr_v1"
 MARGIN_LABELS = frozenset({"header", "footer"})
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
-_SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>.*?</script\b[^>]*>", re.IGNORECASE | re.DOTALL)
-_EVENT_ATTR_RE = re.compile(r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
+_ALLOWED_TABLE_TAGS = frozenset({"table", "thead", "tbody", "tfoot", "tr", "th", "td"})
+_DROP_CONTENT_TAGS = frozenset({"script", "style", "iframe", "object", "embed", "svg"})
+_SPAN_TAGS = frozenset({"td", "th"})
 
 
 def _escape_raw_html(text: str) -> str:
@@ -25,8 +27,78 @@ def _escape_raw_html(text: str) -> str:
 
 
 def _sanitize_table_html(html: str) -> str:
-    cleaned = _SCRIPT_BLOCK_RE.sub("", html)
-    return _EVENT_ATTR_RE.sub("", cleaned)
+    """Rebuild table HTML using an allowlist parser (no regex tag filtering)."""
+
+    class _TableSanitizer(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.parts: list[str] = []
+            self._open_tags: list[str] = []
+            self._drop_stack: list[str] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tag = tag.lower()
+            if tag in _DROP_CONTENT_TAGS:
+                self._drop_stack.append(tag)
+                return
+            if self._drop_stack:
+                return
+            if tag == "br":
+                self.parts.append("<br>")
+                return
+            if tag not in _ALLOWED_TABLE_TAGS:
+                return
+            attr_text = ""
+            if tag in _SPAN_TAGS:
+                seen: set[str] = set()
+                for name, value in attrs:
+                    attr_name = name.lower()
+                    if attr_name not in {"rowspan", "colspan"} or attr_name in seen:
+                        continue
+                    seen.add(attr_name)
+                    span = _parse_span(value)
+                    if span > 1:
+                        attr_text += f' {attr_name}="{span}"'
+            self._open_tags.append(tag)
+            self.parts.append(f"<{tag}{attr_text}>")
+
+        def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tag = tag.lower()
+            if self._drop_stack or tag in _DROP_CONTENT_TAGS:
+                return
+            if tag == "br":
+                self.parts.append("<br>")
+
+        def handle_endtag(self, tag: str) -> None:
+            tag = tag.lower()
+            if tag in self._drop_stack:
+                while self._drop_stack:
+                    if self._drop_stack.pop() == tag:
+                        break
+                return
+            if self._drop_stack or tag not in _ALLOWED_TABLE_TAGS:
+                return
+            if tag not in self._open_tags:
+                return
+            while self._open_tags:
+                open_tag = self._open_tags.pop()
+                self.parts.append(f"</{open_tag}>")
+                if open_tag == tag:
+                    break
+
+        def handle_data(self, data: str) -> None:
+            if not self._drop_stack:
+                self.parts.append(escape(data, quote=False))
+
+        def result(self) -> str:
+            while self._open_tags:
+                self.parts.append(f"</{self._open_tags.pop()}>")
+            return "".join(self.parts)
+
+    sanitizer = _TableSanitizer()
+    sanitizer.feed(html)
+    sanitizer.close()
+    return sanitizer.result()
 
 
 def _parse_span(value: str | None) -> int:
@@ -302,7 +374,6 @@ def otsl_to_html(otsl: str) -> str:
 
 def html_table_to_markdown(html: str) -> str:
     """Convert simple HTML table markup into GitHub-flavored Markdown (fallback when no spans)."""
-    from html.parser import HTMLParser
 
     class _TableParser(HTMLParser):
         def __init__(self):
@@ -341,7 +412,7 @@ def html_table_to_markdown(html: str) -> str:
     parser = _TableParser()
     parser.feed(html)
     if not parser.rows:
-        return html.strip()
+        return _escape_raw_html(html.strip())
     if any(rowspan > 1 or colspan > 1 for row in parser.rows for _, rowspan, colspan in row):
         return _sanitize_table_html(html.strip())
     col_count = max(len(row) for row in parser.rows)

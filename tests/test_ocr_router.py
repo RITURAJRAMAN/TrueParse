@@ -1,13 +1,19 @@
 """Phase 2 tests for unified ocr mode, OCRRouterBackend, and RuntimeCache reuse."""
 
+# ruff: noqa: E402
+
 from __future__ import annotations
 
 import io
 import json
 
+import pytest
 from PIL import Image
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen.canvas import Canvas
+
+pytest.importorskip("numpy")
+pytest.importorskip("pypdfium2")
 
 from trueparse import ExportSpec, ParseConfig, Parser
 from trueparse.backends.ocr_router import OCRRouterBackend, needs_ocr

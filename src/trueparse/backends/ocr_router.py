@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 from contextlib import closing
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from ..config import ParseConfig
 from ..input import open_pdfium, read_pdf
@@ -31,6 +32,8 @@ def needs_ocr(page: Page) -> bool:
 
 def _bitmap_to_rgb(bitmap) -> np.ndarray:
     """Convert a pypdfium2 bitmap directly into a contiguous RGB uint8 array."""
+    import numpy as np
+
     mode = str(getattr(bitmap, "mode", "") or "").upper()
     raw = bitmap.to_numpy()
     if raw.ndim == 2:

@@ -1,12 +1,15 @@
 """Phase 3 tests for in-process GPU VLM OCR engine (prompt mapping and cross-page batching)."""
 
+# ruff: noqa: E402
+
 from __future__ import annotations
 
 import base64
 
-import numpy as np
 import pytest
 from PIL import Image
+
+np = pytest.importorskip("numpy")
 
 from trueparse.backends.layout_onnx import LayoutRegion
 from trueparse.backends.recognizer import PageImage

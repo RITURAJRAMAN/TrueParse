@@ -100,7 +100,22 @@ def test_mode_does_not_persist_between_calls_and_runtime_is_reused(
         def close(self):
             closed.append(True)
 
-    monkeypatch.setattr("trueparse.backends.onnx_ocr.OnnxOCREngine", lambda **kwargs: Resource())
+    import sys
+    import types
+
+    from trueparse.backends.recognizer import PageImage
+
+    fake_onnx_ocr = types.ModuleType("trueparse.backends.onnx_ocr")
+    fake_onnx_ocr.ENGINE_NAME = "fake_ocr"
+    fake_onnx_ocr.OnnxOCREngine = lambda **kwargs: Resource()
+    monkeypatch.setitem(sys.modules, "trueparse.backends.onnx_ocr", fake_onnx_ocr)
+    monkeypatch.setattr(
+        "trueparse.backends.ocr_router.render_page_images",
+        lambda content, pages, **kwargs: [
+            PageImage(page.index + 1, page.index, page.width, page.height, page.rotation, 1.0, None)
+            for page in pages
+        ],
+    )
     with Parser(device="cpu") as parser:
         monkeypatch.setattr(
             parser._manager,

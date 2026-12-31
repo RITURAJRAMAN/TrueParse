@@ -1,5 +1,7 @@
 """Phase 1 tests for pure ONNX CPU OCR engine, layout decoding, and trueparse_ocr_v1 codec."""
 
+# ruff: noqa: E402
+
 from __future__ import annotations
 
 import hashlib
@@ -8,8 +10,9 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
+
+np = pytest.importorskip("numpy")
 
 from trueparse.backends.layout_onnx import (
     DEFAULT_ID2LABEL,
@@ -513,6 +516,46 @@ def test_markdown_sanitizes_html_and_malformed_spans():
     sanitized = html_table_to_markdown(malformed)
     assert "<script" not in sanitized.lower()
     assert "onclick" not in sanitized.lower()
+
+    from trueparse.backends.ocr_codec import _sanitize_table_html
+
+    hostile = (
+        '<table><thead><tr><th colspan="2" onclick="x()">H<br/>1</th></tr></thead>'
+        "<tbody><tr>"
+        '<td><img/onerror=alert(1) src=x><a href="javascript:alert(1)">R&amp;D</a></td>'
+        "<td><iframe src='https://evil'>drop</iframe><svg><script>x()</script></svg>"
+        "<style>body{display:none}</style>Ok</td>"
+        "</tr><tr>"
+        '<td rowspan="2" colspan="3px">Keep</td>'
+        "</tr></tbody></table>"
+        "<script>bad()</script >"
+        '<script>bad2()</script x=">">'
+        "<scr<script></script>ipt>nested()</script>"
+        "<script>unclosed()"
+    )
+    clean_html = _sanitize_table_html(hostile)
+    for forbidden in (
+        "<script",
+        "<img",
+        "<iframe",
+        "<svg",
+        "<style",
+        "<a ",
+        "onclick",
+        "onerror",
+        "javascript:",
+        "bad()",
+        "bad2()",
+        "unclosed()",
+        "drop",
+    ):
+        assert forbidden not in clean_html.lower(), f"leaked {forbidden!r} in {clean_html!r}"
+    assert '<th colspan="2">H<br>1</th>' in clean_html
+    assert "<td>R&amp;D</td>" in clean_html
+    assert "<td>Ok</td>" in clean_html
+    assert '<td rowspan="2">Keep</td>' in clean_html
+    assert clean_html.startswith("<table>") and "</table>" in clean_html
+    assert "<script" not in html_table_to_markdown("<script>alert(1)</script>").lower()
 
     doc = build_ocr_document(
         source_sha256=hashlib.sha256(b"%PDF-1.4").hexdigest(),
