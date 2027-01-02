@@ -1,4 +1,4 @@
-# Split CPU (pure ONNX, zero PyTorch) and GPU (vLLM + CUDA ONNX) targets.
+# Split CPU (OpenVINO + INT8 ONNX, zero PyTorch) and GPU (vLLM + CUDA ONNX) targets.
 FROM python:3.12-slim AS base
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 && rm -rf /var/lib/apt/lists/*
@@ -16,7 +16,8 @@ EXPOSE 8000
 FROM base AS cpu
 RUN pip install --no-cache-dir ".[server,ocr-cpu]" \
     && python -c "import importlib.util, pathlib; (pathlib.Path(importlib.util.find_spec('rapid_table').origin).parent / 'models').mkdir(parents=True, exist_ok=True)" \
-    && python -m trueparse.models ocr --cache-dir /opt/trueparse/models \
+    && python -m trueparse.models ocr --tier small --cache-dir /opt/trueparse/models \
+    && rm -rf /tmp/.cache /tmp/.huggingface \
     && useradd --create-home --uid 10001 trueparse \
     && mkdir -p /var/lib/trueparse && chown trueparse:trueparse /var/lib/trueparse
 USER trueparse
@@ -27,6 +28,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev &
     && pip install --no-cache-dir ".[server,ocr-gpu]" \
     && pip uninstall -y onnxruntime \
     && pip install --no-cache-dir --force-reinstall --no-deps "onnxruntime-gpu>=1.20,<2" \
+    && python -c "import pathlib, site; dirs=sorted({str(p.parent) for root in site.getsitepackages() for p in pathlib.Path(root,'nvidia').rglob('*.so*') if p.parent.name=='lib'}); pathlib.Path('/etc/ld.so.conf.d/nvidia-pip.conf').write_text('\n'.join(dirs)+'\n')" \
+    && ldconfig \
     && python -c "import importlib.util, pathlib; (pathlib.Path(importlib.util.find_spec('rapid_table').origin).parent / 'models').mkdir(parents=True, exist_ok=True)" \
     && python -m trueparse.models ocr --device cuda --cache-dir /opt/trueparse/models \
     && rm -rf /tmp/.cache /tmp/.huggingface \

@@ -4,7 +4,7 @@ Offline PDF extraction for Python applications and local HTTP services.
 
 - **Outputs:** Markdown, JSON, plain text, HTML, JSONL, native table CSV and optional XLSX.
 - **Default:** Native parsing; optional local OCR and layout models.
-- **Release:** `1.0.0`. See the [changelog](CHANGELOG.md) for migration notes.
+- **Release:** `2.0.0`. See the [changelog](CHANGELOG.md) for migration notes.
 
 **Jump to:** [Install](#install) · [Python](#python) · [Outputs](#outputs) · [CLI](#cli) · [HTTP API](#http-api) · [Python client](#python-client) · [Docker](#docker) · [Storage](#storage)
 
@@ -15,9 +15,9 @@ Run these commands from the repository checkout. The base package requires Pytho
 | Mode | Install | Parse to Markdown | What it does |
 | --- | --- | --- | --- |
 | Native (default) | `pip install .` | `trueparse parse report.pdf --format markdown` | Extracts embedded PDF text and supported tables without OCR (zero ML imports) |
-| OCR (CPU) | `pip install ".[ocr-cpu]"` | `trueparse parse report.pdf --mode ocr --format markdown` | Native-first router with pure ONNX `PP-DocLayoutV3` + `PP-OCRv6` + `SLANet-plus` (table crops only) |
-| OCR (GPU, Linux/Docker) | `pip install ".[ocr-gpu]"` | `trueparse parse report.pdf --mode ocr --device cuda --format markdown` | Native-first router with `PP-DocLayoutV3` ONNX + in-process `vllm.LLM` (`PaddleOCR-VL-1.6`) |
-| OCR (GPU, Windows) | `pip install ".[ocr-gpu-win]"` | `trueparse parse report.pdf --mode ocr --device cuda --format markdown` | Native-first router with `PP-DocLayoutV3` ONNX + batched `transformers` (`PaddleOCR-VL-1.6`) |
+| OCR (CPU) | `pip install ".[ocr-cpu]"` | `trueparse parse report.pdf --mode ocr --format markdown` | Native-first router with `PP-DocLayoutV4` INT8 ONNX + `PP-OCRv6` (`tiny`/`small`/`medium`) on OpenVINO (with ONNX Runtime fallback) + `SLANet-plus` (table crops only) |
+| OCR (GPU, Linux/Docker) | `pip install ".[ocr-gpu]"` | `trueparse parse report.pdf --mode ocr --device cuda --format markdown` | Native-first router with `PP-DocLayoutV4` FP32 ONNX + in-process `vllm.LLM` (`PaddleOCR-VL-1.8`) |
+| OCR (GPU, Windows) | `pip install ".[ocr-gpu-win]"` | `trueparse parse report.pdf --mode ocr --device cuda --format markdown` | Native-first router with `PP-DocLayoutV4` FP32 ONNX + batched `transformers` (`PaddleOCR-VL-1.8`) |
 
 - Add `server` for HTTP: `pip install ".[server]"` or `pip install ".[server,ocr-cpu]"`.
 - Installed extras do not change the default mode (`native`).
@@ -52,6 +52,7 @@ with Parser() as parser:
 - Omit `mode` for native parsing. There is no constructor or persistent mode.
 - Inspect document status and page issues before trusting partial results.
 - Use `ocr_engine="onnx"` (CPU), `ocr_engine="vlm"` (GPU), or `ocr_engine="auto"`.
+- On CPU, tune speed/accuracy with `ocr_tier` (`"tiny"`, `"small"`, `"medium"`), `ocr_runtime` (`"auto"`, `"openvino"`, `"onnxruntime"`), `ocr_precision` (`"fp32"`, `"bf16"` for OpenVINO `PP-DocLayoutV4`), and `ocr_rectify` (`True` by default).
 
 ### Models and caching
 
@@ -159,17 +160,19 @@ After publication, pull the image for your mode from
 
 | Mode | Tag |
 | --- | --- |
-| Native | `1.0.0`, `1.0.0-native`, or `latest` |
-| OCR (CPU, pure ONNX) | `1.0.0-ocr-cpu` or `ocr-cpu` |
-| OCR (GPU, vLLM + CUDA ONNX) | `1.0.0-ocr-gpu` or `ocr-gpu` |
+| Native | `2.0.0`, `2.0.0-native`, or `latest` |
+| OCR (CPU, OpenVINO + INT8 ONNX) | `2.0.0-ocr-cpu` or `ocr-cpu` |
+| OCR (GPU, vLLM + CUDA ONNX) | `2.0.0-ocr-gpu` or `ocr-gpu` |
 
 ```sh
-docker pull ghcr.io/riturajraman/trueparse:1.0.0-ocr-cpu
-docker run --rm -p 127.0.0.1:8000:8000 -v trueparse-jobs:/var/lib/trueparse ghcr.io/riturajraman/trueparse:1.0.0-ocr-cpu
+docker pull ghcr.io/riturajraman/trueparse:2.0.0-ocr-cpu
+docker run --rm -p 127.0.0.1:8000:8000 -v trueparse-jobs:/var/lib/trueparse ghcr.io/riturajraman/trueparse:2.0.0-ocr-cpu
 ```
 
 Substitute the tag you want. Model weights are bundled in the OCR images; send
-`mode=ocr` to use them. Requests without a mode stay native.
+`mode=ocr` to use them. Requests without a mode stay native. For read-only GPU
+containers (`--read-only`), mount an executable tmpfs (`--tmpfs /tmp:size=2g,exec`)
+so Triton can load its compiled kernels.
 
 ### Build locally from the checkout
 

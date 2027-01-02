@@ -107,6 +107,7 @@ def test_mode_does_not_persist_between_calls_and_runtime_is_reused(
 
     fake_onnx_ocr = types.ModuleType("trueparse.backends.onnx_ocr")
     fake_onnx_ocr.ENGINE_NAME = "fake_ocr"
+    fake_onnx_ocr.resolve_ocr_runtime = lambda runtime="auto": "onnxruntime"
     fake_onnx_ocr.OnnxOCREngine = lambda **kwargs: Resource()
     monkeypatch.setitem(sys.modules, "trueparse.backends.onnx_ocr", fake_onnx_ocr)
     monkeypatch.setattr(
@@ -121,8 +122,7 @@ def test_mode_does_not_persist_between_calls_and_runtime_is_reused(
             parser._manager,
             "prepare",
             lambda mode, **kwargs: {
-                "pp-doclayout-v3-onnx": Profile(),
-                "pp-lcnet-doc-ori-onnx": Profile(),
+                "pp-doclayout-v4-int8-onnx": Profile(),
                 "ocr-cpu": Profile(),
             },
         )

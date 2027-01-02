@@ -29,6 +29,10 @@ def main():
     parse.add_argument("--format", choices=list(EXPORT_MEDIA_TYPES), default="json")
     parse.add_argument("--table-id")
     parse.add_argument("--ocr-engine", choices=["auto", "onnx", "vlm"], default="auto")
+    parse.add_argument("--ocr-tier", choices=["tiny", "small", "medium"], default="small")
+    parse.add_argument("--ocr-runtime", choices=["auto", "openvino", "onnxruntime"], default="auto")
+    parse.add_argument("--ocr-precision", choices=["fp32", "bf16"], default="fp32")
+    parse.add_argument("--no-ocr-rectify", action="store_true")
     parse.add_argument("--ocr-dpi", type=int, default=150)
     parse.add_argument("--json-view", choices=["layout", "structured", "text"])
     parse.add_argument("--tables", choices=["off", "ruled", "auto"], default="ruled")
@@ -39,6 +43,7 @@ def main():
     parse.add_argument("--output", type=Path, default=Path("output"))
     prepare = commands.add_parser("prepare", help="Optional model prefetch for offline deployment")
     prepare.add_argument("modes", nargs="+", choices=list(PRESETS))
+    prepare.add_argument("--tier", choices=["tiny", "small", "medium"], default="small")
     prepare.add_argument(
         "--no-xet", action="store_true", help="Use HTTPS instead of the Xet transfer backend"
     )
@@ -108,7 +113,7 @@ def main():
         try:
             manager = ModelManager(args.cache_dir, device=args.device, offline=args.offline)
             for mode in args.modes:
-                manager.prepare(mode)
+                manager.prepare(mode, ocr_tier=args.tier)
                 print(f"{mode}: ready")
         except (TrueParseError, ValueError) as error:
             parser.error(str(error))
@@ -160,6 +165,10 @@ def main():
             table_headers=args.table_headers,
             image_assets=args.image_assets,
             ocr_engine=args.ocr_engine,
+            ocr_tier=args.ocr_tier,
+            ocr_runtime=args.ocr_runtime,
+            ocr_precision=args.ocr_precision,
+            ocr_rectify=not args.no_ocr_rectify,
             ocr_dpi=args.ocr_dpi,
         )
     except ValueError as error:

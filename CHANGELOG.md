@@ -1,5 +1,29 @@
 # Changelog
 
+## [2.0.0] - 2027-01-02
+
+### Added
+
+- **Layout + built-in rectification (`PP-DocLayoutV4`)**: replaced `PP-DocLayoutV3` + separate `PP-LCNet_x1_0_doc_ori_onnx` with single-pass `PP-DocLayoutV4-int8-v2.onnx` (CPU, geometry head kept FP32) and `PP-DocLayoutV4_onnx` (GPU), adding quadrilateral corners (`quad_points`, optional inside `trueparse_ocr_v1`), pure-NumPy S2R + Kahn topological reading order, and built-in quarter-turn/skew rectification (`ocr_rectify=True`).
+- **CPU OpenVINO runtime + configurable tiers**: added `openvino>=2025.0` to `ocr-cpu` with automatic fallback to `onnxruntime`, OpenVINO CPU inference for both `PP-DocLayoutV4-int8-v2.onnx` and `PP-OCRv6` (`enable_cpu_pinning=YES` under `LATENCY` hint for single-worker sequential execution; `THROUGHPUT` for concurrent multi-worker pools), and `PP-OCRv6` tiers (`tiny`, `small`, `medium`) via `ocr_tier` / `--ocr-tier`. `SLANet-plus` uses `onnxruntime` directly because OpenVINO `2026.5.1` lacks `Loop-14` conversion.
+- **Layout hardening & deduplication**: added PaddlePaddle `PP-DocLayoutV4_onnx` `(N, 10)` quad + `query_indices` + S2R/warp decoding (`decode_paddle_v4_detection_outputs`), static batch-1 looping for fixed-batch INT8 exports, same-box IoU (`>= 0.85`) multi-label duplicate suppression (eliminates overlapping duplicate headers/titles and redundant OCR/VLM work), and preserved `quad_points` when unassigned OCR lines trigger block renumbering.
+- **VLM robustness & batching**: added extreme aspect-ratio (`>= 200`) sliver crop guard before `PaddleOCRVLImageProcessor.smart_resize()` and pixel-area batch sorting in the Windows `transformers` fallback (restoring exact request order).
+- **Resilient mirror downloads**: added pinned HuggingFace primary + ModelScope fallback URLs per `ocr-cpu` asset with identical SHA-256 verification.
+- **GPU VLM upgrade**: upgraded optional GPU VLM from `PaddleOCR-VL-1.6` to `PaddleOCR-VL-1.8` (`Apache-2.0`, rev `7ce6ff8e4aac449e61f6086641912161b09216ae`) paired with `PP-DocLayoutV4` FP32 ONNX.
+- **New `ParseConfig` / CLI options**: `ocr_tier` (`tiny`/`small`/`medium`, default `small`), `ocr_runtime` (`auto`/`openvino`/`onnxruntime`, default `auto`), `ocr_precision` (`fp32`/`bf16`, default `fp32`), `ocr_rectify` (default `True`), `--no-ocr-rectify`, and `trueparse prepare ocr --tier ...`. Manifest `backend_version` bumped to `"5"` with `ocr_tier`, `ocr_runtime`, and `ocr_precision`.
+
+### Removed
+
+- Removed redundant `orientation_onnx.py` and `pp-lcnet-doc-ori-onnx` preset after verifying 6/6 parity (`0°`/`90°`/`180°`/`270°`/`±5°`) on `PP-DocLayoutV4-int8-v2.onnx`.
+
+### Performance
+
+- Measured on 8-core AMD Ryzen 7 4800H (`scan3p.pdf`, 3 scanned pages, `small` tier, `ocr_dpi=150`):
+  - `1.0.0` baseline (V3 + ori + ORT): `11.67s` cold / `7.37s` warm (`2.46 s/page`), `1.60 GB` RSS.
+  - `2.0.0` (V4 INT8 OpenVINO + pinned `PP-OCRv6` OpenVINO `LATENCY` + duplicate box dedup, single worker on physical cores): `11.12s` cold / `4.14s` warm (`1.38 s/page`), `1.45 GB` RSS (**1.78× faster warm, 9% lower RSS vs `1.0.0`**).
+  - Empirical notes: `rec_batch_num=6` without width padding beat larger batches (`16`–`32`) and 64 px padding on warm CPU latency and recall; `batch_size=16` was optimal on Windows GTX 1660 Ti (`50.0s` warm for 2p, `2.18 GB` peak VRAM, `23` → `22` blocks after dedup).
+  - Concurrent multi-worker OpenVINO (`page_workers=3`) was slower (`6.94s`–`8.16s`) and used `5.69–6.54 GB` RSS due to duplicated caches, so `ocr_workers=0` defaults to 1 shared worker across physical cores (`ocr_workers > 0` still enables multi-worker pools).
+
 ## [1.0.0] - 2026-12-31
 
 ### Added

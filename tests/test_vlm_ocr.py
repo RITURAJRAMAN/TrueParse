@@ -229,3 +229,70 @@ def test_otsl_table_decoding_for_paddleocr_vl():
     assert "| Revenues | $61,529 | $60,130 |" in md
     assert "Revenues\t$61,529" in txt
     assert out_html == html
+
+
+def test_transformers_batch_area_sorting_preserves_order():
+    import contextlib
+
+    from trueparse.backends.vlm_ocr import _CropRequest, _TransformersBatchGenerator
+
+    seen_sizes = []
+
+    class _FakeTensor:
+        def __init__(self, shape=(1, 1)):
+            self.shape = shape
+
+        def is_floating_point(self):
+            return False
+
+        def to(self, device, dtype=None):
+            return self
+
+        def __getitem__(self, item):
+            return self
+
+    class _FakeProcessor:
+        def __call__(self, text, images, padding=True, return_tensors="pt"):
+            seen_sizes.append([im.size[0] * im.size[1] for im in images])
+            return {"input_ids": _FakeTensor((len(images), 3))}
+
+        def batch_decode(
+            self, trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False
+        ):
+            return [f"sz-{a}" for a in seen_sizes[-1]]
+
+    class _FakeModel:
+        def generate(self, **kwargs):
+            return _FakeTensor()
+
+    class _FakeTorch:
+        @staticmethod
+        def inference_mode():
+            return contextlib.nullcontext()
+
+    gen = object.__new__(_TransformersBatchGenerator)
+    gen._torch = _FakeTorch()
+    gen._device = "cpu"
+    gen._dtype = None
+    gen._max_tokens = 16
+    gen._batch_size = 2
+    gen._processor = _FakeProcessor()
+    gen._model = _FakeModel()
+
+    big = Image.new("RGB", (100, 100), "white")  # 10000
+    small = Image.new("RGB", (10, 10), "white")  # 100
+    med = Image.new("RGB", (40, 40), "white")  # 1600
+    reqs = [
+        _CropRequest(
+            0, LayoutRegion(0, "text", "text", 0.9, (0, 0, 10, 10), 1), (0, 0, 5, 5), big, "OCR:"
+        ),
+        _CropRequest(
+            0, LayoutRegion(1, "text", "text", 0.9, (0, 0, 10, 10), 2), (0, 0, 5, 5), small, "OCR:"
+        ),
+        _CropRequest(
+            0, LayoutRegion(2, "text", "text", 0.9, (0, 0, 10, 10), 3), (0, 0, 5, 5), med, "OCR:"
+        ),
+    ]
+    outs = gen.generate_batch(reqs)
+    assert seen_sizes == [[100, 1600], [10000]]
+    assert outs == ["sz-10000", "sz-100", "sz-1600"]

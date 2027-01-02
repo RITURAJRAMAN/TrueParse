@@ -97,26 +97,31 @@ class Parser:
         effective_backend = (
             "native" if mode == "ocr" and result.document.provider_schema is None else backend_id
         )
-        result.document.manifest.update(
-            {
-                "mode": mode,
-                "backend": effective_backend,
-                "backend_version": "4" if mode == "ocr" else "2",
-                "model_family": "unified_ocr" if mode == "ocr" else "none",
-                "model_manifests": json.dumps([m.fingerprint() for m in manifests]),
-                "model_components": json.dumps(
-                    [
-                        {
-                            "model_id": m.model_id,
-                            "revision": m.revision,
-                            "license": m.license,
-                            "manifest_sha256": m.fingerprint(),
-                        }
-                        for m in manifests
-                    ]
-                ),
-            }
-        )
+        manifest_update = {
+            "mode": mode,
+            "backend": effective_backend,
+            "backend_version": "5" if mode == "ocr" else "2",
+            "model_family": "unified_ocr" if mode == "ocr" else "none",
+            "model_manifests": json.dumps([m.fingerprint() for m in manifests]),
+            "model_components": json.dumps(
+                [
+                    {
+                        "model_id": m.model_id,
+                        "revision": m.revision,
+                        "license": m.license,
+                        "manifest_sha256": m.fingerprint(),
+                    }
+                    for m in manifests
+                ]
+            ),
+        }
+        if mode == "ocr":
+            manifest_update["ocr_tier"] = config.ocr_tier
+            manifest_update["ocr_runtime"] = (
+                "native" if effective_backend == "native" else config.ocr_runtime
+            )
+            manifest_update["ocr_precision"] = config.ocr_precision
+        result.document.manifest.update(manifest_update)
         result._parse_seconds = time.perf_counter() - started
         if partial:
             raise PartialResultError(result)

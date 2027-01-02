@@ -17,28 +17,28 @@ class ModelDefinition:
 
 
 MODELS = {
-    "pp-doclayout-v3-onnx": ModelDefinition(
-        "PaddlePaddle/PP-DocLayoutV3_onnx",
-        "46bbdf188bb0a772c08aed74882ce7e51a8f1ea6",
+    "pp-doclayout-v4-int8-onnx": ModelDefinition(
+        "stefanj0/PP-DocLayoutV4-int8-onnx",
+        "239d33140715256e6b41dc2b990396f4e903e8e8",
+        "Apache-2.0",
+        "PP-DocLayoutV4-int8-v2.onnx",
+    ),
+    "pp-doclayout-v4-onnx": ModelDefinition(
+        "PaddlePaddle/PP-DocLayoutV4_onnx",
+        "beb3488e0d7f3a3610d5dc9c2277de8fbdf40d1c",
         "Apache-2.0",
         "inference.onnx",
     ),
-    "pp-lcnet-doc-ori-onnx": ModelDefinition(
-        "PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx",
-        "7330ab7039123e46af2dc03154b9969aa412c61d",
-        "Apache-2.0",
-        "inference.onnx",
-    ),
-    "paddleocr-vl-1.6": ModelDefinition(
-        "PaddlePaddle/PaddleOCR-VL-1.6",
-        "132c45f52c0a26ed5a6b2f6bd8e3985794cc27dd",
+    "paddleocr-vl-1.8": ModelDefinition(
+        "PaddlePaddle/PaddleOCR-VL-1.8",
+        "7ce6ff8e4aac449e61f6086641912161b09216ae",
         "Apache-2.0",
         "model.safetensors",
     ),
 }
 PRESETS = {
     "native": (),
-    "ocr": ("pp-doclayout-v3-onnx", "pp-lcnet-doc-ori-onnx", "ocr-cpu"),
+    "ocr": ("pp-doclayout-v4-int8-onnx", "ocr-cpu"),
 }
 PARSE_MODES = tuple(PRESETS)
 

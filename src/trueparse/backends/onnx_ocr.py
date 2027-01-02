@@ -1,39 +1,61 @@
-"""Pure ONNX CPU OCR engine: PP-DocLayoutV3 + RapidOCR (PP-OCRv6) + SLANet-plus (tables)."""
+"""Pure ONNX/OpenVINO CPU OCR engine: PP-DocLayoutV4 + RapidOCR (PP-OCRv6) + SLANet-plus."""
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
 from ..exceptions import BackendUnavailableError
-from .layout_onnx import LayoutRegion, OnnxLayoutDetector
+from .layout_onnx import LayoutRegion, OnnxLayoutDetector, rectify_page_rgb
 from .ocr_codec import html_table_to_markdown, html_table_to_text
-from .orientation_onnx import OnnxOrientationClassifier
 from .recognizer import OCRBlock, OCRPageResult, PageImage
 
 ENGINE_NAME = "onnx_ppocrv6"
 
 
+def resolve_ocr_runtime(ocr_runtime: str = "auto") -> Literal["openvino", "onnxruntime"]:
+    """Resolve ``ocr_runtime`` to ``'openvino'`` or ``'onnxruntime'``."""
+    if ocr_runtime == "onnxruntime":
+        return "onnxruntime"
+    has_ov = importlib.util.find_spec("openvino") is not None
+    if ocr_runtime == "openvino":
+        if not has_ov:
+            raise BackendUnavailableError(
+                "ocr_runtime='openvino' requires the openvino package; install openvino>=2025.0."
+            )
+        return "openvino"
+    return "openvino" if has_ov else "onnxruntime"
+
+
+def _physical_core_count() -> int:
+    try:
+        import psutil
+
+        count = psutil.cpu_count(logical=False)
+        if isinstance(count, int) and count > 0:
+            return count
+    except Exception:
+        pass
+    return max(1, (os.cpu_count() or 4) // 2)
+
+
 def compute_thread_budget(num_pages: int, ocr_workers: int = 0) -> tuple[int, int]:
-    """Return ``(page_workers, ort_threads)`` without oversubscribing CPU cores."""
-    cores = os.cpu_count() or 4
-    if num_pages <= 0:
-        return 1, max(1, min(8, cores // 2))
+    """Return ``(page_workers, ort_threads)`` without oversubscribing physical cores."""
+    physical = _physical_core_count()
     if ocr_workers > 0:
-        page_workers = min(num_pages, ocr_workers)
-        ort_threads = max(1, cores // page_workers)
+        page_workers = max(1, min(num_pages if num_pages > 0 else 1, ocr_workers))
+        ort_threads = max(1, physical // page_workers)
         return page_workers, ort_threads
-    # Empirically on ONNX Runtime CPU, a single worker using physical cores avoids
-    # OpenMP/memory-bandwidth contention and keeps memory footprint 1x.
-    page_workers = 1
-    ort_threads = max(1, min(8, cores // 2))
-    return page_workers, ort_threads
+    # On 8-core Ryzen 7 + OpenVINO/INT8 ONNX, a single shared engine using physical cores
+    # avoids OpenVINO shape-cache duplication and cuts both latency (1.48 vs 2.72 s/p) and RSS (4x).
+    return 1, max(1, min(8, physical))
 
 
 def _crop_rgb(
@@ -99,47 +121,90 @@ def _extract_rapidocr_result(output: Any) -> tuple[list[Any], list[str], list[fl
     return boxes, txts, scores
 
 
-def _build_default_rapidocr(model_dir: Path | None, ort_threads: int) -> Any:
+def _resolve_model_file(model_dir: Path, filename: str) -> Path | None:
+    direct = model_dir / filename
+    if direct.is_file():
+        return direct
+    nested = model_dir / "onnx" / filename
+    if nested.is_file():
+        return nested
+    return None
+
+
+def _build_default_rapidocr(
+    model_dir: Path | None,
+    ort_threads: int,
+    *,
+    ocr_tier: str = "small",
+    ocr_runtime: str = "auto",
+    multi_page: bool = False,
+) -> Any:
+    use_throughput = multi_page
     from rapidocr import EngineType, OCRVersion, RapidOCR
 
-    params: dict[str, Any] = {
-        "Global.log_level": "error",
-        # Full-page orientation is handled upright by OnnxOrientationClassifier;
-        # RapidOCR's line-level 180-degree cls flips upright Latin lines into gibberish.
-        "Global.use_cls": False,
-        "Det.ocr_version": OCRVersion.PPOCRV6,
-        "Rec.ocr_version": OCRVersion.PPOCRV6,
-        "Det.engine_type": EngineType.ONNXRUNTIME,
-        "Cls.engine_type": EngineType.ONNXRUNTIME,
-        "Rec.engine_type": EngineType.ONNXRUNTIME,
-        "EngineConfig.onnxruntime.intra_op_num_threads": ort_threads,
-        "EngineConfig.onnxruntime.inter_op_num_threads": 1,
-        "EngineConfig.onnxruntime.use_cuda": False,
-    }
     if model_dir is None:
         raise BackendUnavailableError(
             "RapidOCR offline model directory is required; automatic downloads are disabled."
         )
-    params["Global.model_root_dir"] = str(model_dir)
-    for key, filename in (
-        ("Det.model_path", "PP-OCRv6_det_small.onnx"),
-        ("Rec.model_path", "PP-OCRv6_rec_small.onnx"),
-        ("Cls.model_path", "ch_ppocr_mobile_v2.0_cls_mobile.onnx"),
-    ):
-        direct = model_dir / filename
-        nested = model_dir / "onnx" / filename
-        if direct.is_file():
-            params[key] = str(direct)
-        elif nested.is_file():
-            params[key] = str(nested)
-        else:
+    runtime = resolve_ocr_runtime(ocr_runtime)
+    use_openvino = runtime == "openvino"
+    engine_type = EngineType.OPENVINO if use_openvino else EngineType.ONNXRUNTIME
+    det_name = f"PP-OCRv6_det_{ocr_tier}.onnx"
+    rec_name = f"PP-OCRv6_rec_{ocr_tier}.onnx"
+
+    params: dict[str, Any] = {
+        "Global.log_level": "error",
+        # Full-page orientation is handled upright by PP-DocLayoutV4 warp_params;
+        # RapidOCR's line-level 180-degree cls flips upright Latin lines into gibberish.
+        "Global.use_cls": False,
+        "Det.ocr_version": OCRVersion.PPOCRV6,
+        "Rec.ocr_version": OCRVersion.PPOCRV6,
+        "Det.engine_type": engine_type,
+        "Cls.engine_type": EngineType.ONNXRUNTIME,
+        "Rec.engine_type": engine_type,
+        "Global.model_root_dir": str(model_dir),
+    }
+    if use_openvino:
+        hint = "THROUGHPUT" if use_throughput else "LATENCY"
+        ov_cfg: dict[str, Any] = {
+            "inference_num_threads": max(1, ort_threads),
+            "performance_hint": hint,
+            "enable_cpu_pinning": "YES" if not use_throughput else "NO",
+        }
+        params["EngineConfig.openvino"] = ov_cfg
+    else:
+        params["EngineConfig.onnxruntime.intra_op_num_threads"] = ort_threads
+        params["EngineConfig.onnxruntime.inter_op_num_threads"] = 1
+        params["EngineConfig.onnxruntime.use_cuda"] = False
+
+    for key, filename in (("Det.model_path", det_name), ("Rec.model_path", rec_name)):
+        resolved = _resolve_model_file(model_dir, filename)
+        if resolved is None:
             raise BackendUnavailableError(
                 f"Missing cached RapidOCR asset {filename} in {model_dir}; offline mode forbids downloads."
             )
-    return RapidOCR(params=params)
+        params[key] = str(resolved)
+
+    try:
+        ocr = RapidOCR(params=params)
+    except Exception:
+        if not use_openvino or ocr_runtime == "openvino":
+            raise
+        params["Det.engine_type"] = EngineType.ONNXRUNTIME
+        params["Rec.engine_type"] = EngineType.ONNXRUNTIME
+        params.pop("EngineConfig.openvino", None)
+        params["EngineConfig.onnxruntime.intra_op_num_threads"] = ort_threads
+        params["EngineConfig.onnxruntime.inter_op_num_threads"] = 1
+        params["EngineConfig.onnxruntime.use_cuda"] = False
+        ocr = RapidOCR(params=params)
+    return ocr
 
 
-def _build_default_table_engine(model_dir: Path | None, ort_threads: int) -> Any:
+def _build_default_table_engine(
+    model_dir: Path | None,
+    ort_threads: int,
+) -> Any:
+    """Build RapidTable SLANet-plus on ONNX Runtime (OpenVINO rejects its Loop-14 GRU op)."""
     from rapid_table import EngineType, ModelType, RapidTable, RapidTableInput
 
     if model_dir is None:
@@ -386,6 +451,7 @@ def _parse_region_blocks(
                     content_markdown="<!-- image -->",
                     content_text="",
                     content_html=None,
+                    quad_points=region.quad_points,
                 )
             )
             continue
@@ -432,6 +498,7 @@ def _parse_region_blocks(
                     content_markdown=content_md,
                     content_text=content_text,
                     content_html=content_html,
+                    quad_points=region.quad_points,
                 )
             )
             continue
@@ -448,6 +515,7 @@ def _parse_region_blocks(
                 content_markdown=content_md,
                 content_text=joined_text,
                 content_html=None,
+                quad_points=region.quad_points,
             )
         )
 
@@ -488,6 +556,7 @@ def _parse_region_blocks(
                 content_markdown=block.content_markdown,
                 content_text=block.content_text,
                 content_html=block.content_html,
+                quad_points=block.quad_points,
             )
             for idx, block in enumerate(blocks)
         ]
@@ -501,26 +570,28 @@ class OnnxOCREngine:
         self,
         *,
         layout_model_dir: str | Path,
-        orientation_model_dir: str | Path | None = None,
         ocr_model_dir: str | Path | None = None,
         table_model_dir: str | Path | None = None,
         ocr_workers: int = 0,
         enable_tables: bool = True,
+        ocr_rectify: bool = True,
+        ocr_tier: str = "small",
+        ocr_runtime: str = "auto",
+        ocr_precision: str = "fp32",
         layout_detector: OnnxLayoutDetector | None = None,
-        orientation_classifier: OnnxOrientationClassifier | None = None,
         ocr_engine: Any | None = None,
         table_engine: Any | None = None,
     ) -> None:
         self.layout_model_dir = Path(layout_model_dir)
-        self.orientation_model_dir = (
-            Path(orientation_model_dir) if orientation_model_dir is not None else None
-        )
         self.ocr_model_dir = Path(ocr_model_dir) if ocr_model_dir is not None else None
         self.table_model_dir = Path(table_model_dir) if table_model_dir is not None else None
         self.ocr_workers = ocr_workers
         self.enable_tables = enable_tables
+        self.ocr_rectify = ocr_rectify
+        self.ocr_tier = ocr_tier
+        self.ocr_runtime = ocr_runtime
+        self.ocr_precision = ocr_precision
         self._injected_layout = layout_detector
-        self._injected_orientation = orientation_classifier
         self._injected_ocr = ocr_engine
         self._injected_table = table_engine
         self._thread_local = threading.local()
@@ -528,7 +599,7 @@ class OnnxOCREngine:
         self._created_components: list[Any] = []
         self._table_init_failed = False
 
-    def _get_worker_bundle(self, ort_threads: int) -> tuple[Any, Any, Any | None]:
+    def _get_worker_bundle(self, ort_threads: int, *, multi_page: bool = False) -> tuple[Any, Any]:
         bundle = getattr(self._thread_local, "bundle", None)
         if bundle is not None:
             return bundle
@@ -539,30 +610,27 @@ class OnnxOCREngine:
                 self.layout_model_dir,
                 device="cpu",
                 ort_threads=ort_threads,
+                ocr_runtime=self.ocr_runtime,
+                ocr_precision=self.ocr_precision,
             )
         )
-        orientation = self._injected_orientation
-        created_ori = False
-        if orientation is None and self.orientation_model_dir is not None:
-            orientation = OnnxOrientationClassifier(
-                self.orientation_model_dir,
-                device="cpu",
-                ort_threads=ort_threads,
-            )
-            created_ori = True
         ocr = (
             self._injected_ocr
             if self._injected_ocr is not None
-            else _build_default_rapidocr(self.ocr_model_dir, ort_threads)
+            else _build_default_rapidocr(
+                self.ocr_model_dir,
+                ort_threads,
+                ocr_tier=self.ocr_tier,
+                ocr_runtime=self.ocr_runtime,
+                multi_page=multi_page,
+            )
         )
         with self._created_lock:
             if self._injected_layout is None:
                 self._created_components.append(layout)
-            if created_ori:
-                self._created_components.append(orientation)
             if self._injected_ocr is None:
                 self._created_components.append(ocr)
-        bundle = (layout, ocr, orientation)
+        bundle = (layout, ocr)
         self._thread_local.bundle = bundle
         return bundle
 
@@ -584,7 +652,9 @@ class OnnxOCREngine:
         self._thread_local.table = table
         return table
 
-    def _parse_single_page(self, page: PageImage, ort_threads: int) -> OCRPageResult:
+    def _parse_single_page(
+        self, page: PageImage, ort_threads: int, *, multi_page: bool = False
+    ) -> OCRPageResult:
         started = time.perf_counter()
         if _is_uniform_image(page.rgb):
             return OCRPageResult(
@@ -594,25 +664,28 @@ class OnnxOCREngine:
                 engine_name=ENGINE_NAME,
                 elapsed_seconds=time.perf_counter() - started,
             )
-        layout, ocr, orientation = self._get_worker_bundle(ort_threads)
-        rgb = page.rgb
-        if orientation is not None:
-            rgb, corrected = orientation.orient_upright(rgb)
-            if corrected != 0:
-                page = PageImage(
-                    page_number=page.page_number,
-                    page_index=page.page_index,
-                    width_points=page.height_points
-                    if corrected in (90, 270)
-                    else page.width_points,
-                    height_points=page.width_points
-                    if corrected in (90, 270)
-                    else page.height_points,
-                    rotation=(page.rotation + corrected) % 360,
-                    render_scale=page.render_scale,
-                    rgb=rgb,
-                )
-        regions = layout.detect(page.rgb)
+        layout, ocr = self._get_worker_bundle(ort_threads, multi_page=multi_page)
+        if hasattr(layout, "detect_with_warp"):
+            regions, warp = layout.detect_with_warp(page.rgb)
+            if self.ocr_rectify and warp is not None:
+                rectified, corrected_cw, applied_residual = rectify_page_rgb(page.rgb, warp)
+                if corrected_cw != 0 or applied_residual != 0.0:
+                    page = PageImage(
+                        page_number=page.page_number,
+                        page_index=page.page_index,
+                        width_points=(
+                            page.height_points if corrected_cw in (90, 270) else page.width_points
+                        ),
+                        height_points=(
+                            page.width_points if corrected_cw in (90, 270) else page.height_points
+                        ),
+                        rotation=(page.rotation + corrected_cw) % 360,
+                        render_scale=page.render_scale,
+                        rgb=rectified,
+                    )
+                    regions = layout.detect(page.rgb)
+        else:
+            regions = layout.detect(page.rgb)
         page_bgr = _rgb_to_bgr(page.rgb)
         ocr_out = ocr(page_bgr)
         boxes, txts, scores = _extract_rapidocr_result(ocr_out)
@@ -639,11 +712,18 @@ class OnnxOCREngine:
         if not pages:
             return []
         page_workers, ort_threads = compute_thread_budget(len(pages), self.ocr_workers)
+        # Only use OpenVINO THROUGHPUT hint when multiple page workers run concurrently;
+        # a single sequential worker is substantially faster and leaner under LATENCY hint.
+        use_throughput = page_workers > 1
         if page_workers == 1 or len(pages) == 1:
-            return [self._parse_single_page(page, ort_threads) for page in pages]
+            return [
+                self._parse_single_page(page, ort_threads, multi_page=use_throughput)
+                for page in pages
+            ]
         with ThreadPoolExecutor(max_workers=page_workers) as executor:
             futures = [
-                executor.submit(self._parse_single_page, page, ort_threads) for page in pages
+                executor.submit(self._parse_single_page, page, ort_threads, multi_page=True)
+                for page in pages
             ]
             return [future.result() for future in futures]
 

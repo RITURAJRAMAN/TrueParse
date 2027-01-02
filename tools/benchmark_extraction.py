@@ -62,7 +62,16 @@ def benchmark(source, mode, pages, cache, truth):
 
 
 def compare(previous, current):
-    default = {"ocr_engine": "auto", "ocr_dpi": 150, "ocr_workers": 0, "force_ocr": False}
+    default = {
+        "ocr_engine": "auto",
+        "ocr_tier": "small",
+        "ocr_runtime": "auto",
+        "ocr_precision": "fp32",
+        "ocr_dpi": 150,
+        "ocr_workers": 0,
+        "ocr_rectify": True,
+        "force_ocr": False,
+    }
     if {**default, **upgrade_saved_options(previous["config"])} != {
         **default,
         **upgrade_saved_options(current["config"]),

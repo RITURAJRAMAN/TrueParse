@@ -63,6 +63,10 @@ Unknown fields are rejected; the HTTP server can impose stricter limits.
 | `table_headers` | `conservative` | Native header inference; use `off` to disable it |
 | `render_max_pixels` | 4,000,000 | Pixel budget for OCR page rendering |
 | `ocr_engine` | `auto` | Recognizer backend: `auto`, `onnx` (CPU), or `vlm` (GPU) |
+| `ocr_tier` | `small` | CPU `PP-OCRv6` tier: `tiny`, `small`, or `medium` |
+| `ocr_runtime` | `auto` | CPU inference runtime: `auto` (OpenVINO if installed, else ONNX Runtime), `openvino`, or `onnxruntime` |
+| `ocr_precision` | `fp32` | OpenVINO CPU precision hint for `PP-DocLayoutV4`: `fp32` or `bf16` (`RapidOCR 3.10` ignores this hint) |
+| `ocr_rectify` | `true` | Apply `PP-DocLayoutV4` quarter-turn rotation and tilt deskew (`>1.5°`) |
 | `ocr_dpi` | 150 | Render DPI for OCR pages (`100`–`300`) |
 | `ocr_workers` | 0 | Worker count for CPU ONNX OCR (`0` = auto single-worker physical cores) |
 | `force_ocr` | `false` | Route all pages through OCR even when native text is usable |

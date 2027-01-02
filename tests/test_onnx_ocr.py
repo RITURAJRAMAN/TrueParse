@@ -15,11 +15,8 @@ import pytest
 np = pytest.importorskip("numpy")
 
 from trueparse.backends.layout_onnx import (
-    DEFAULT_ID2LABEL,
     OnnxLayoutDetector,
     canonicalize_label,
-    decode_doclayout_outputs,
-    decode_paddle_detection_outputs,
     preprocess_rgb_batch,
 )
 from trueparse.backends.ocr_codec import (
@@ -41,10 +38,11 @@ class _FakeTensorInfo:
 
 
 class _FakeOnnxSession:
-    def __init__(self, logits, pred_boxes, order_logits):
+    def __init__(self, logits, pred_boxes, rel_order_logits, succ_order_logits):
         self._logits = logits
         self._pred_boxes = pred_boxes
-        self._order_logits = order_logits
+        self._rel_order_logits = rel_order_logits
+        self._succ_order_logits = succ_order_logits
         self.seen_inputs: list[np.ndarray] = []
 
     def get_inputs(self):
@@ -54,16 +52,19 @@ class _FakeOnnxSession:
         return [
             _FakeTensorInfo("logits"),
             _FakeTensorInfo("pred_boxes"),
-            _FakeTensorInfo("out_masks"),
-            _FakeTensorInfo("order_logits"),
+            _FakeTensorInfo("relative_order_logits"),
+            _FakeTensorInfo("successor_order_logits"),
         ]
 
     def run(self, output_names, feed_dict):
         arr = feed_dict["pixel_values"]
         self.seen_inputs.append(arr)
-        b = arr.shape[0]
-        masks = np.zeros((b, self._logits.shape[1], 4, 4), dtype=np.float32)
-        return [self._logits, self._pred_boxes, masks, self._order_logits]
+        return [
+            self._logits,
+            self._pred_boxes,
+            self._rel_order_logits,
+            self._succ_order_logits,
+        ]
 
 
 class _FakeRapidOCR:
@@ -145,79 +146,38 @@ def test_canonicalize_label_categories():
     assert canonicalize_label("plain text") == "text"
 
 
-def test_decode_doclayout_outputs_reading_order_and_scaling():
-    num_queries, num_classes = 4, 25
-    logits = np.full((1, num_queries, num_classes), -10.0, dtype=np.float32)
-    # Query 0: bottom text block (y: 0.6..0.8)
-    logits[0, 0, 22] = 5.0
-    # Query 1: top doc_title (y: 0.05..0.15)
-    logits[0, 1, 6] = 6.0
-    # Query 2: table in middle (y: 0.25..0.55)
-    logits[0, 2, 21] = 4.5
-    # Query 3: below threshold noise
-    logits[0, 3, 22] = -2.0
-
-    pred_boxes = np.array(
-        [
-            [
-                [0.5, 0.70, 0.8, 0.20],  # text bottom
-                [0.5, 0.10, 0.8, 0.10],  # doc_title top
-                [0.5, 0.40, 0.8, 0.30],  # table middle
-                [0.5, 0.90, 0.5, 0.10],  # noise
-            ]
-        ],
-        dtype=np.float32,
-    )
-    # Pairwise order logits: S[i, j] > 0 means query i precedes query j (anti-symmetric).
-    # Desired reading order: query 1 (title) -> query 2 (table) -> query 0 (text).
-    order_logits = np.zeros((1, num_queries, num_queries), dtype=np.float32)
-    order_logits[0, 1, 2] = 5.0  # title before table
-    order_logits[0, 2, 1] = -5.0
-    order_logits[0, 2, 0] = 5.0  # table before text
-    order_logits[0, 0, 2] = -5.0
-    order_logits[0, 1, 0] = 5.0  # title before text
-    order_logits[0, 0, 1] = -5.0
-
-    regions = decode_doclayout_outputs(
-        logits=logits,
-        pred_boxes=pred_boxes,
-        order_logits=order_logits,
-        target_sizes=[(1000, 500)],
-        id2label=DEFAULT_ID2LABEL,
-        threshold=0.5,
-    )[0]
-
-    assert [r.label for r in regions] == ["title", "table", "text"]
-    assert regions[0].raw_label == "doc_title"
-    # Verify normalized box scaled to pixel coordinates (500x1000).
-    assert regions[0].bbox_pixels == pytest.approx((50.0, 50.0, 450.0, 150.0))
-    assert regions[1].bbox_pixels == pytest.approx((50.0, 250.0, 450.0, 550.0))
-
-
 def test_onnx_ocr_routes_table_only_to_slanet_and_skips_figure(tmp_path):
     num_queries, num_classes = 3, 25
     logits = np.full((1, num_queries, num_classes), -10.0, dtype=np.float32)
     logits[0, 0, 6] = 6.0  # doc_title
     logits[0, 1, 21] = 6.0  # table
     logits[0, 2, 14] = 6.0  # image / figure
+    # PP-DocLayoutV4 quad format: [cx, cy, dx1, dy1, dx2, dy2, dx3, dy3, dx4, dy4]
+    # where corner = (cx + dx - 0.5, cy + dy - 0.5).
     pred_boxes = np.array(
         [
             [
-                [0.5, 0.10, 0.8, 0.10],
-                [0.5, 0.40, 0.8, 0.30],
-                [0.5, 0.80, 0.6, 0.20],
+                [0.5, 0.10, 0.10, 0.45, 0.90, 0.45, 0.90, 0.55, 0.10, 0.55],
+                [0.5, 0.40, 0.10, 0.35, 0.90, 0.35, 0.90, 0.65, 0.10, 0.65],
+                [0.5, 0.80, 0.20, 0.40, 0.80, 0.40, 0.80, 0.60, 0.20, 0.60],
             ]
         ],
         dtype=np.float32,
     )
-    order_logits = np.zeros((1, num_queries, num_queries), dtype=np.float32)
-    order_logits[0, 0, 1] = 5.0
-    order_logits[0, 1, 2] = 5.0
-    order_logits[0, 0, 2] = 5.0
+    rel_logits = np.zeros((1, num_queries, num_queries), dtype=np.float32)
+    succ_logits = np.full((1, num_queries, num_queries), -10.0, dtype=np.float32)
+    rel_logits[0, 0, 1] = 5.0
+    rel_logits[0, 1, 0] = -5.0
+    rel_logits[0, 1, 2] = 5.0
+    rel_logits[0, 2, 1] = -5.0
+    rel_logits[0, 0, 2] = 5.0
+    rel_logits[0, 2, 0] = -5.0
+    succ_logits[0, 0, 1] = 5.0
+    succ_logits[0, 1, 2] = 5.0
 
     detector = OnnxLayoutDetector(
         tmp_path,
-        session=_FakeOnnxSession(logits, pred_boxes, order_logits),
+        session=_FakeOnnxSession(logits, pred_boxes, rel_logits, succ_logits),
     )
     ocr = _FakeRapidOCR(
         [
@@ -352,9 +312,11 @@ def test_thread_budget_and_html_helpers():
     workers, threads = compute_thread_budget(4, ocr_workers=0)
     assert 1 <= workers <= 4
     assert threads >= 1
+    from trueparse.backends.onnx_ocr import _physical_core_count
+
     assert compute_thread_budget(3, ocr_workers=2) == (
         2,
-        max(1, (__import__("os").cpu_count() or 4) // 2),
+        max(1, _physical_core_count() // 2),
     )
 
     simple = "<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>"
@@ -363,26 +325,6 @@ def test_thread_budget_and_html_helpers():
 
     merged = '<table><tr><td colspan="2">Span</td></tr><tr><td>1</td><td>2</td></tr></table>'
     assert html_table_to_markdown(merged) == merged
-
-
-def test_decode_paddle_detection_outputs_orders_and_clamps():
-    rows = np.array(
-        [
-            [22.0, 0.90, 10.0, 300.0, 400.0, 420.0, 20.0],  # text second
-            [6.0, 0.95, 10.0, 20.0, 500.0, 90.0, 5.0],  # doc_title first (clamped x1=400)
-            [21.0, 0.20, 10.0, 120.0, 380.0, 250.0, 10.0],  # below threshold
-        ],
-        dtype=np.float32,
-    )
-    regions = decode_paddle_detection_outputs(
-        boxes_tensor=rows,
-        counts=np.array([3], dtype=np.int32),
-        target_sizes=[(600, 400)],
-        id2label=DEFAULT_ID2LABEL,
-        threshold=0.5,
-    )[0]
-    assert [r.label for r in regions] == ["title", "text"]
-    assert regions[0].bbox_pixels == pytest.approx((10.0, 20.0, 400.0, 90.0))
 
 
 def test_blank_uniform_page_skips_layout_and_ocr(tmp_path):
@@ -597,37 +539,9 @@ def test_resolve_ocr_engine_prefers_onnx_when_vllm_missing(monkeypatch):
     assert _resolve_ocr_engine("auto", "onnx") == "onnx"
 
 
-def test_orientation_rotate_upright_and_offline_missing_asset_error(tmp_path):
+def test_offline_missing_asset_error(tmp_path):
     from trueparse.backends.onnx_ocr import _build_default_rapidocr, _build_default_table_engine
-    from trueparse.backends.orientation_onnx import (
-        OnnxOrientationClassifier,
-        preprocess_orientation_rgb,
-        rotate_upright,
-    )
     from trueparse.exceptions import BackendUnavailableError
-
-    rgb = np.zeros((120, 80, 3), dtype=np.uint8)
-    blob = preprocess_orientation_rgb(rgb)
-    assert blob.shape == (1, 3, 224, 224)
-    assert blob.dtype == np.float32
-    assert rotate_upright(rgb, 90).shape == (80, 120, 3)
-    assert rotate_upright(rgb, 270).shape == (80, 120, 3)
-    assert rotate_upright(rgb, 180).shape == (120, 80, 3)
-
-    class _FakeOriSession:
-        def get_inputs(self):
-            return [_FakeTensorInfo("x")]
-
-        def get_outputs(self):
-            return [_FakeTensorInfo("fetch_name_0")]
-
-        def run(self, names, feed):
-            return [np.array([[0.01, 0.95, 0.02, 0.02]], dtype=np.float32)]
-
-    clf = OnnxOrientationClassifier(tmp_path, session=_FakeOriSession())
-    oriented, angle = clf.orient_upright(rgb)
-    assert angle == 90
-    assert oriented.shape == (80, 120, 3)
 
     with pytest.raises(BackendUnavailableError, match="offline"):
         _build_default_rapidocr(None, 2)
@@ -650,6 +564,7 @@ def test_rapidocr_disables_line_cls_and_empty_margins_omitted(tmp_path, monkeypa
     class _FakeEnum:
         PPOCRV6 = "ppocrv6"
         ONNXRUNTIME = "onnxruntime"
+        OPENVINO = "openvino"
 
     class _FakeRapidOCR:
         def __init__(self, params):
@@ -667,7 +582,6 @@ def test_rapidocr_disables_line_cls_and_empty_margins_omitted(tmp_path, monkeypa
     for name in (
         "PP-OCRv6_det_small.onnx",
         "PP-OCRv6_rec_small.onnx",
-        "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
     ):
         (tmp_path / name).write_bytes(b"onnx")
 

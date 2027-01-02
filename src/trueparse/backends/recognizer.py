@@ -37,6 +37,7 @@ class OCRBlock:
     content_markdown: str
     content_text: str
     content_html: str | None = None
+    quad_points: tuple[tuple[float, float], ...] | None = None
 
 
 @dataclass(frozen=True)

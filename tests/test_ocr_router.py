@@ -208,7 +208,7 @@ def test_runtime_cache_reuses_warm_engine_across_parses(monkeypatch):
     assert len(created) == 1
     assert created[0].closed is True
     assert len(created[0].calls) == 2
-    assert r1.document.manifest["backend_version"] == "4"
+    assert r1.document.manifest["backend_version"] == "5"
     assert r1.document.manifest["model_family"] == "unified_ocr"
 
 

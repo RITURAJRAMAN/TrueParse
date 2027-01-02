@@ -40,13 +40,12 @@ def test_selected_preset_only_and_offline_reuse(tmp_path, monkeypatch):
     monkeypatch.setattr(ModelManager, "_download", download)
     manager = ModelManager(tmp_path, device="cuda")
     assert set(manager.prepare("ocr", ocr_engine="vlm")) == {
-        "pp-doclayout-v3-onnx",
-        "pp-lcnet-doc-ori-onnx",
-        "paddleocr-vl-1.6",
+        "pp-doclayout-v4-onnx",
+        "paddleocr-vl-1.8",
     }
-    assert calls == ["pp-doclayout-v3-onnx", "pp-lcnet-doc-ori-onnx", "paddleocr-vl-1.6"]
+    assert calls == ["pp-doclayout-v4-onnx", "paddleocr-vl-1.8"]
     ModelManager(tmp_path, device="cuda", offline=True).prepare("ocr", ocr_engine="vlm")
-    assert len(calls) == 3
+    assert len(calls) == 2
     with pytest.raises(BackendUnavailableError, match="offline"):
         ModelManager(tmp_path, device="cpu", offline=True).prepare("ocr", ocr_engine="onnx")
 
@@ -63,7 +62,7 @@ def test_interrupted_download_is_not_activated_and_can_resume(tmp_path, monkeypa
         write_fixture(name, staging)
 
     monkeypatch.setattr(ModelManager, "_download", download)
-    name = "pp-doclayout-v3-onnx"
+    name = "pp-doclayout-v4-int8-onnx"
     with pytest.raises(BackendUnavailableError, match="interrupted"):
         ModelManager(tmp_path)._prepare_model(name)
     assert not (tmp_path / name / MODELS[name].revision).exists()
@@ -82,10 +81,11 @@ def test_concurrent_preparation_downloads_once(tmp_path, monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(
             pool.map(
-                lambda _: ModelManager(tmp_path)._prepare_model("pp-doclayout-v3-onnx"), range(2)
+                lambda _: ModelManager(tmp_path)._prepare_model("pp-doclayout-v4-int8-onnx"),
+                range(2),
             )
         )
-    assert calls == ["pp-doclayout-v3-onnx"]
+    assert calls == ["pp-doclayout-v4-int8-onnx"]
     assert results[0].root == results[1].root
 
 
@@ -93,10 +93,10 @@ def test_corrupt_cache_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(
         ModelManager, "_download", lambda self, name, staging: write_fixture(name, staging)
     )
-    profile = ModelManager(tmp_path)._prepare_model("pp-doclayout-v3-onnx")
+    profile = ModelManager(tmp_path)._prepare_model("pp-doclayout-v4-int8-onnx")
     (profile.root / "weights.bin").write_bytes(b"corrupt")
     with pytest.raises(BackendUnavailableError, match="checksum"):
-        ModelManager(tmp_path, offline=True)._prepare_model("pp-doclayout-v3-onnx")
+        ModelManager(tmp_path, offline=True)._prepare_model("pp-doclayout-v4-int8-onnx")
 
 
 def test_same_manager_revalidates_before_runtime_reload(tmp_path, monkeypatch):
@@ -104,10 +104,10 @@ def test_same_manager_revalidates_before_runtime_reload(tmp_path, monkeypatch):
         ModelManager, "_download", lambda self, name, staging: write_fixture(name, staging)
     )
     manager = ModelManager(tmp_path)
-    profile = manager._prepare_model("pp-doclayout-v3-onnx")
+    profile = manager._prepare_model("pp-doclayout-v4-int8-onnx")
     (profile.root / "weights.bin").write_bytes(b"changed after preparation")
     with pytest.raises(BackendUnavailableError, match="checksum"):
-        manager._prepare_model("pp-doclayout-v3-onnx")
+        manager._prepare_model("pp-doclayout-v4-int8-onnx")
 
 
 def test_verified_provenance_is_not_reread_from_modified_manifest(tmp_path, monkeypatch):
@@ -115,12 +115,12 @@ def test_verified_provenance_is_not_reread_from_modified_manifest(tmp_path, monk
         ModelManager, "_download", lambda self, name, staging: write_fixture(name, staging)
     )
     manager = ModelManager(tmp_path)
-    profile = manager._prepare_model("pp-doclayout-v3-onnx")
+    profile = manager._prepare_model("pp-doclayout-v4-int8-onnx")
     fingerprint = profile.inventory().fingerprint()
     (profile.root / "manifest.json").write_text("{}", encoding="utf-8")
     assert profile.inventory().fingerprint() == fingerprint
     with pytest.raises(BackendUnavailableError):
-        manager._prepare_model("pp-doclayout-v3-onnx")
+        manager._prepare_model("pp-doclayout-v4-int8-onnx")
 
 
 def test_runtime_reuse_and_eviction():
@@ -144,13 +144,13 @@ def test_verified_cache_does_not_need_write_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(
         ModelManager, "_download", lambda self, name, staging: write_fixture(name, staging)
     )
-    ModelManager(tmp_path)._prepare_model("pp-doclayout-v3-onnx")
+    ModelManager(tmp_path)._prepare_model("pp-doclayout-v4-int8-onnx")
 
     def forbidden(*args, **kwargs):
         raise AssertionError("Existing cache must work without writes")
 
     monkeypatch.setattr("filelock.FileLock", forbidden)
-    ModelManager(tmp_path, offline=True)._prepare_model("pp-doclayout-v3-onnx")
+    ModelManager(tmp_path, offline=True)._prepare_model("pp-doclayout-v4-int8-onnx")
 
 
 def test_invalid_download_never_becomes_active(tmp_path, monkeypatch):
@@ -160,7 +160,7 @@ def test_invalid_download_never_becomes_active(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ModelManager, "_download", download)
     with pytest.raises(BackendUnavailableError, match="checksum"):
-        ModelManager(tmp_path)._prepare_model("pp-doclayout-v3-onnx")
+        ModelManager(tmp_path)._prepare_model("pp-doclayout-v4-int8-onnx")
     assert not (
-        tmp_path / "pp-doclayout-v3-onnx" / MODELS["pp-doclayout-v3-onnx"].revision
+        tmp_path / "pp-doclayout-v4-int8-onnx" / MODELS["pp-doclayout-v4-int8-onnx"].revision
     ).exists()

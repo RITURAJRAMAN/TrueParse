@@ -30,29 +30,105 @@ PATTERNS = (
 
 OCR_CPU_BUNDLE_VERSION = "v1"
 OCR_CPU_MODEL_ID = "trueparse/ocr-cpu-ppocrv6-slanetplus"
-OCR_CPU_ASSETS = (
+_SLANET_ASSET = (
     (
-        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx",
+        "https://huggingface.co/opticsWolf/slanet-plus-onnx/resolve/40bbe318364ce6e3d24301745936d98b388a7524/slanet-plus.onnx",
+        "https://www.modelscope.cn/models/RapidAI/RapidTable/resolve/v2.0.0/slanet-plus.onnx",
+    ),
+    "table/slanet-plus.onnx",
+    "d57a942af6a2f57d6a4a0372573c696a2379bf5857c45e2ac69993f3b334514b",
+)
+OCR_CPU_TIER_ASSETS = {
+    "tiny": (
+        (
+            "https://huggingface.co/m92/rapidocr-pp-ocrv6-tiny-onnx/resolve/b902baea5778ddf7e79d1dce549d3c7e521e9f31/PP-OCRv6_det_tiny.onnx",
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_tiny.onnx",
+        ),
+        "rapidocr/onnx/PP-OCRv6_det_tiny.onnx",
+        "f42c0fbd294d95eac1a550e131b277dac97462c8025fa4b6c3cec1b7894bd3d5",
+    ),
+    "small": (
+        (
+            "https://huggingface.co/m92/rapidocr-pp-ocrv6-small-onnx/resolve/066b7a1ad9f3606e0ade1fbd24d06f0e0e24c122/PP-OCRv6_det_small.onnx",
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx",
+        ),
         "rapidocr/onnx/PP-OCRv6_det_small.onnx",
         "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
     ),
-    (
-        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx",
+    "medium": (
+        (
+            "https://huggingface.co/m92/rapidocr-pp-ocrv6-medium-onnx/resolve/43746df618bb725fc15de2f9d680dafec49d71c6/PP-OCRv6_det_medium.onnx",
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_medium.onnx",
+        ),
+        "rapidocr/onnx/PP-OCRv6_det_medium.onnx",
+        "92078b7355007ccfffcd4c8cd441a3afd4538904d06881b29a155e1e679907c2",
+    ),
+}
+OCR_CPU_TIER_REC_ASSETS = {
+    "tiny": (
+        (
+            "https://huggingface.co/m92/rapidocr-pp-ocrv6-tiny-onnx/resolve/b902baea5778ddf7e79d1dce549d3c7e521e9f31/PP-OCRv6_rec_tiny.onnx",
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_tiny.onnx",
+        ),
+        "rapidocr/onnx/PP-OCRv6_rec_tiny.onnx",
+        "e16e242de5937ad92609223f19bc2aff3727ee40b095f996907c24749bad251b",
+    ),
+    "small": (
+        (
+            "https://huggingface.co/m92/rapidocr-pp-ocrv6-small-onnx/resolve/066b7a1ad9f3606e0ade1fbd24d06f0e0e24c122/PP-OCRv6_rec_small.onnx",
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx",
+        ),
         "rapidocr/onnx/PP-OCRv6_rec_small.onnx",
         "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884",
     ),
-    (
-        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/cls/ch_ppocr_mobile_v2.0_cls_mobile.onnx",
-        "rapidocr/onnx/ch_ppocr_mobile_v2.0_cls_mobile.onnx",
-        "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
+    "medium": (
+        (
+            "https://huggingface.co/m92/rapidocr-pp-ocrv6-medium-onnx/resolve/43746df618bb725fc15de2f9d680dafec49d71c6/PP-OCRv6_rec_medium.onnx",
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_medium.onnx",
+        ),
+        "rapidocr/onnx/PP-OCRv6_rec_medium.onnx",
+        "eef444829dbbe18d7fea59a3f6eb75647518d2b3a9568d27c92e42940204894b",
     ),
-    (
-        "https://www.modelscope.cn/models/RapidAI/RapidTable/resolve/v2.0.0/slanet-plus.onnx",
-        "table/slanet-plus.onnx",
-        "d57a942af6a2f57d6a4a0372573c696a2379bf5857c45e2ac69993f3b334514b",
-    ),
-)
+}
+
+
+def ocr_cpu_assets_for_tier(tier: str = "small"):
+    if tier not in OCR_CPU_TIER_ASSETS:
+        raise ValueError(f"Unsupported ocr_tier: {tier!r}; expected tiny, small, or medium")
+    return (OCR_CPU_TIER_ASSETS[tier], OCR_CPU_TIER_REC_ASSETS[tier], _SLANET_ASSET)
+
+
+OCR_CPU_ASSETS = ocr_cpu_assets_for_tier("small")
 OCR_CPU_PINNED_WEIGHTS = {rel: digest for _, rel, digest in OCR_CPU_ASSETS}
+
+
+def _download_with_mirrors(urls: tuple[str, ...], dest: Path, expected_sha: str) -> None:
+    import requests
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    last_error: Exception | None = None
+    for url in urls:
+        try:
+            response = requests.get(url, stream=True, timeout=180)
+            response.raise_for_status()
+            with dest.open("wb") as handle:
+                for chunk in response.iter_content(chunk_size=1024 * 1024):
+                    if chunk:
+                        handle.write(chunk)
+            actual = sha256_file(dest)
+            if actual != expected_sha:
+                dest.unlink(missing_ok=True)
+                raise BackendUnavailableError(
+                    f"Checksum mismatch for {dest.name} from {url}: {actual} != {expected_sha}"
+                )
+            return
+        except Exception as error:
+            last_error = error
+            dest.unlink(missing_ok=True)
+            LOGGER.warning("Mirror download failed for %s (%s): %s", dest.name, url, error)
+    raise BackendUnavailableError(
+        f"All mirrors failed for {dest.name}: {last_error}"
+    ) from last_error
 
 
 def _resolve_ocr_engine(device: str, ocr_engine: str) -> str:
@@ -77,34 +153,37 @@ def _resolve_ocr_engine(device: str, ocr_engine: str) -> str:
     return "onnx"
 
 
-def _prepare_ocr_cpu_bundle(cache_root: Path, *, device: str, offline: bool):
+def _prepare_ocr_cpu_bundle(
+    cache_root: Path, *, device: str, offline: bool, ocr_tier: str = "small"
+):
     from .backends.bundles import prepare_pipeline_bundle
 
-    def download(staging: Path) -> None:
-        import requests
+    assets = ocr_cpu_assets_for_tier(ocr_tier)
+    pinned = {rel: digest for _, rel, digest in assets}
+    bundle_name = "ocr-cpu" if ocr_tier == "small" else f"ocr-cpu-{ocr_tier}"
+    model_id = (
+        OCR_CPU_MODEL_ID
+        if ocr_tier == "small"
+        else f"trueparse/ocr-cpu-ppocrv6-{ocr_tier}-slanetplus"
+    )
 
-        for url, rel, expected in OCR_CPU_ASSETS:
+    def download(staging: Path) -> None:
+        for urls, rel, expected in assets:
             dest = staging / rel
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            response = requests.get(url, stream=True, timeout=180)
-            response.raise_for_status()
-            with dest.open("wb") as handle:
-                for chunk in response.iter_content(1024 * 1024):
-                    if chunk:
-                        handle.write(chunk)
-            if sha256_file(dest) != expected:
-                raise BackendUnavailableError(f"Checksum mismatch while downloading {rel}")
+            if dest.is_file() and sha256_file(dest) == expected:
+                continue
+            _download_with_mirrors(urls, dest, expected)
 
     return prepare_pipeline_bundle(
         cache_root,
-        name="ocr-cpu",
+        name=bundle_name,
         bundle_version=OCR_CPU_BUNDLE_VERSION,
-        model_id=OCR_CPU_MODEL_ID,
+        model_id=model_id,
         license_text="Apache-2.0",
         device=device,
         offline=offline,
         download=download,
-        pinned_files=OCR_CPU_PINNED_WEIGHTS,
+        pinned_files=pinned,
     )
 
 
@@ -122,25 +201,25 @@ class ModelManager:
         self.device, self.offline = device, offline
         self._prepared = {}
 
-    def prepare(self, mode, *, ocr_engine="auto"):
+    def prepare(self, mode, *, ocr_engine="auto", ocr_tier="small"):
         validate_mode(mode)
         if mode == "native":
             return {}
         root = self.cache_dir if self.cache_dir is not None else default_cache()
         selected_engine = _resolve_ocr_engine(self.device, ocr_engine)
-        layout_profile = self._prepare_model("pp-doclayout-v3-onnx")
-        ori_profile = self._prepare_model("pp-lcnet-doc-ori-onnx")
         if selected_engine == "vlm":
-            rec_profile = self._prepare_model("paddleocr-vl-1.6")
+            layout_profile = self._prepare_model("pp-doclayout-v4-onnx")
+            rec_profile = self._prepare_model("paddleocr-vl-1.8")
             return {
-                "pp-doclayout-v3-onnx": layout_profile,
-                "pp-lcnet-doc-ori-onnx": ori_profile,
-                "paddleocr-vl-1.6": rec_profile,
+                "pp-doclayout-v4-onnx": layout_profile,
+                "paddleocr-vl-1.8": rec_profile,
             }
-        cpu_profile = _prepare_ocr_cpu_bundle(root, device="cpu", offline=self.offline)
+        layout_profile = self._prepare_model("pp-doclayout-v4-int8-onnx")
+        cpu_profile = _prepare_ocr_cpu_bundle(
+            root, device="cpu", offline=self.offline, ocr_tier=ocr_tier
+        )
         return {
-            "pp-doclayout-v3-onnx": layout_profile,
-            "pp-lcnet-doc-ori-onnx": ori_profile,
+            "pp-doclayout-v4-int8-onnx": layout_profile,
             "ocr-cpu": cpu_profile,
         }
 
@@ -290,13 +369,14 @@ def main():
     parser = argparse.ArgumentParser(description="Prepare selected TrueParse model presets")
     parser.add_argument("modes", nargs="+", choices=list(PRESETS))
     parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    parser.add_argument("--tier", choices=["tiny", "small", "medium"], default="small")
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
     manager = ModelManager(args.cache_dir, device=args.device, offline=args.offline)
     try:
         for mode in args.modes:
-            manager.prepare(mode)
+            manager.prepare(mode, ocr_tier=args.tier)
             print(f"{mode}: ready")
     except BackendUnavailableError as error:
         parser.exit(1, f"{error}\n")

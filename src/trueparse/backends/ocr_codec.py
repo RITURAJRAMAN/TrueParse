@@ -135,6 +135,8 @@ def build_ocr_provider_payload(
                     "content_html": block.content_html,
                     "content_text": block.content_text,
                 }
+                if block.quad_points is not None:
+                    entry["quad_points"] = [list(pt) for pt in block.quad_points]
                 blocks.append(entry)
         pages_payload.append(
             {

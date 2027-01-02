@@ -66,7 +66,7 @@ def main():
         "--security-opt",
         "no-new-privileges",
         "--tmpfs",
-        "/tmp:size=512m",
+        "/tmp:size=2g,exec" if args.device == "cuda" else "/tmp:size=512m",
         *storage_mount,
         "-p",
         "127.0.0.1::8000",

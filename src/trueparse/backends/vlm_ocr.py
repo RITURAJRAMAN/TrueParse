@@ -1,4 +1,4 @@
-"""In-process GPU VLM OCR engine: PP-DocLayoutV3 (ONNX) + PaddleOCR-VL-1.6.
+"""In-process GPU VLM OCR engine: PP-DocLayoutV4 (ONNX) + PaddleOCR-VL-1.8.
 
 Primary path (Linux/WSL2/Docker): embedded ``vllm.LLM`` with cross-page batched
 region generation. Native Windows CUDA fallback: left-padded batched
@@ -15,13 +15,12 @@ from typing import Any
 
 import numpy as np
 
-from .layout_onnx import LayoutRegion, OnnxLayoutDetector
+from .layout_onnx import LayoutRegion, OnnxLayoutDetector, rectify_page_rgb
 from .ocr_codec import html_table_to_markdown, html_table_to_text, is_otsl_table, otsl_to_html
-from .orientation_onnx import OnnxOrientationClassifier
 from .recognizer import OCRBlock, OCRPageResult, PageImage
 
-ENGINE_NAME_VLLM = "vlm_paddleocr_vl_1.6_vllm"
-ENGINE_NAME_TRANSFORMERS = "vlm_paddleocr_vl_1.6_transformers"
+ENGINE_NAME_VLLM = "vlm_paddleocr_vl_1.8_vllm"
+ENGINE_NAME_TRANSFORMERS = "vlm_paddleocr_vl_1.8_transformers"
 
 TASK_PROMPTS: dict[str, str] = {
     "table": "Table Recognition:",
@@ -36,12 +35,12 @@ DEFAULT_MAX_TOKENS = 4096
 
 
 def prompt_for_label(label: str) -> str:
-    """Return the official PaddleOCR-VL-1.6 task prompt for a canonical region label."""
+    """Return the official PaddleOCR-VL-1.8 task prompt for a canonical region label."""
     return TASK_PROMPTS.get(label, DEFAULT_PROMPT)
 
 
 def format_vlm_prompt(task_prompt: str) -> str:
-    """Wrap an official task prompt in PaddleOCR-VL-1.6's exact chat template."""
+    """Wrap an official task prompt in PaddleOCR-VL-1.8's exact chat template."""
     return (
         "<|begin_of_sentence|>User: "
         "<|IMAGE_START|><|IMAGE_PLACEHOLDER|><|IMAGE_END|>"
@@ -220,10 +219,16 @@ class _TransformersBatchGenerator:
         if not requests:
             return []
         torch = self._torch
-        results: list[str] = []
+        # Group crops of similar pixel area to minimize attention/padding waste across batches.
+        order = sorted(
+            range(len(requests)),
+            key=lambda i: requests[i].image.size[0] * requests[i].image.size[1],
+        )
+        results = [""] * len(requests)
         with torch.inference_mode():
-            for start in range(0, len(requests), self._batch_size):
-                chunk = requests[start : start + self._batch_size]
+            for start in range(0, len(order), self._batch_size):
+                batch_indices = order[start : start + self._batch_size]
+                chunk = [requests[i] for i in batch_indices]
                 texts = [format_vlm_prompt(req.prompt) for req in chunk]
                 images = [req.image for req in chunk]
                 inputs = self._processor(
@@ -253,7 +258,8 @@ class _TransformersBatchGenerator:
                     skip_special_tokens=True,
                     clean_up_tokenization_spaces=False,
                 )
-                results.extend(str(item) for item in decoded)
+                for req_idx, item in zip(batch_indices, decoded):
+                    results[req_idx] = str(item)
         return results
 
     def close(self) -> None:
@@ -295,26 +301,22 @@ class VlmOCREngine:
         *,
         layout_model_dir: str | Path,
         model_dir: str | Path,
-        orientation_model_dir: str | Path | None = None,
         device: str = "cuda",
+        ocr_rectify: bool = True,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         chunk_size: int = DEFAULT_VLLM_CHUNK_SIZE,
         batch_size: int = DEFAULT_TRANSFORMERS_BATCH_SIZE,
         layout_detector: OnnxLayoutDetector | None = None,
-        orientation_classifier: OnnxOrientationClassifier | None = None,
         generator: Any | None = None,
     ) -> None:
         self.layout_model_dir = Path(layout_model_dir)
-        self.orientation_model_dir = (
-            Path(orientation_model_dir) if orientation_model_dir is not None else None
-        )
         self.model_dir = Path(model_dir)
         self.device = device
+        self.ocr_rectify = ocr_rectify
         self._max_tokens = max_tokens
         self._chunk_size = chunk_size
         self._batch_size = batch_size
         self._layout = layout_detector
-        self._orientation = orientation_classifier
         self._generator = generator
         self.engine_name = (
             getattr(generator, "engine_name", ENGINE_NAME_VLLM)
@@ -322,13 +324,9 @@ class VlmOCREngine:
             else (ENGINE_NAME_TRANSFORMERS if sys.platform == "win32" else ENGINE_NAME_VLLM)
         )
 
-    def _ensure_loaded(self) -> tuple[OnnxLayoutDetector, Any | None, Any]:
+    def _ensure_loaded(self) -> tuple[OnnxLayoutDetector, Any]:
         if self._layout is None:
             self._layout = OnnxLayoutDetector(self.layout_model_dir, device=self.device)
-        if self._orientation is None and self.orientation_model_dir is not None:
-            self._orientation = OnnxOrientationClassifier(
-                self.orientation_model_dir, device=self.device
-            )
         if self._generator is None:
             self._generator = _select_default_generator(
                 self.model_dir,
@@ -338,7 +336,7 @@ class VlmOCREngine:
                 batch_size=self._batch_size,
             )
             self.engine_name = getattr(self._generator, "engine_name", self.engine_name)
-        return self._layout, self._orientation, self._generator
+        return self._layout, self._generator
 
     def parse_pages(self, pages: list[PageImage]) -> list[OCRPageResult]:
         """Detect layout for all pages and recognize all crops in one batched call."""
@@ -347,28 +345,48 @@ class VlmOCREngine:
         from PIL import Image
 
         started = time.perf_counter()
-        layout, orientation, generator = self._ensure_loaded()
-        if orientation is not None:
-            oriented: list[PageImage] = []
-            for page in pages:
-                rgb, corrected = orientation.orient_upright(page.rgb)
-                if corrected != 0:
-                    page = PageImage(
-                        page_number=page.page_number,
-                        page_index=page.page_index,
-                        width_points=(
-                            page.height_points if corrected in (90, 270) else page.width_points
-                        ),
-                        height_points=(
-                            page.width_points if corrected in (90, 270) else page.height_points
-                        ),
-                        rotation=(page.rotation + corrected) % 360,
-                        render_scale=page.render_scale,
-                        rgb=rgb,
-                    )
-                oriented.append(page)
-            pages = oriented
-        all_regions = layout.detect_batch([page.rgb for page in pages])
+        layout, generator = self._ensure_loaded()
+        if hasattr(layout, "detect_batch_with_warp"):
+            all_regions, all_warps = layout.detect_batch_with_warp([page.rgb for page in pages])
+            if self.ocr_rectify:
+                rectified_pages: list[PageImage] = []
+                rerun_indices: list[int] = []
+                for idx, (page, warp) in enumerate(zip(pages, all_warps)):
+                    if warp is None:
+                        rectified_pages.append(page)
+                        continue
+                    rectified, corrected_cw, applied_residual = rectify_page_rgb(page.rgb, warp)
+                    if corrected_cw != 0 or applied_residual != 0.0:
+                        rectified_pages.append(
+                            PageImage(
+                                page_number=page.page_number,
+                                page_index=page.page_index,
+                                width_points=(
+                                    page.height_points
+                                    if corrected_cw in (90, 270)
+                                    else page.width_points
+                                ),
+                                height_points=(
+                                    page.width_points
+                                    if corrected_cw in (90, 270)
+                                    else page.height_points
+                                ),
+                                rotation=(page.rotation + corrected_cw) % 360,
+                                render_scale=page.render_scale,
+                                rgb=rectified,
+                            )
+                        )
+                        rerun_indices.append(idx)
+                    else:
+                        rectified_pages.append(page)
+                pages = rectified_pages
+                if rerun_indices:
+                    redetected = layout.detect_batch([pages[idx].rgb for idx in rerun_indices])
+                    all_regions = list(all_regions)
+                    for idx, regions in zip(rerun_indices, redetected):
+                        all_regions[idx] = regions
+        else:
+            all_regions = layout.detect_batch([page.rgb for page in pages])
 
         page_blocks: list[list[OCRBlock]] = [[] for _ in pages]
         requests: list[_CropRequest] = []
@@ -388,11 +406,16 @@ class VlmOCREngine:
                             content_markdown="<!-- image -->",
                             content_text="",
                             content_html=None,
+                            quad_points=region.quad_points,
                         )
                     )
                     continue
                 crop_rgb = _crop_rgb(page.rgb, region.bbox_pixels)
                 if crop_rgb is None or crop_rgb.size == 0:
+                    continue
+                crop_h, crop_w = crop_rgb.shape[:2]
+                if max(crop_h, crop_w) >= 200 * max(1, min(crop_h, crop_w)):
+                    # PaddleOCR-VL smart_resize rejects extreme aspect ratios (>= 200).
                     continue
                 crop_pil = Image.fromarray(crop_rgb, mode="RGB")
                 requests.append(
@@ -425,6 +448,7 @@ class VlmOCREngine:
                     content_markdown=content_md,
                     content_text=content_text,
                     content_html=content_html,
+                    quad_points=req.region.quad_points,
                 )
             )
 
@@ -452,6 +476,3 @@ class VlmOCREngine:
         if self._layout is not None:
             self._layout.close()
             self._layout = None
-        if self._orientation is not None:
-            self._orientation.close()
-            self._orientation = None

@@ -29,8 +29,12 @@ class ParseConfig(BaseModel):
     table_headers: Literal["off", "conservative"] = "conservative"
     render_max_pixels: int = Field(default=4_000_000, ge=10000, le=16_000_000)
     ocr_engine: Literal["auto", "onnx", "vlm"] = "auto"
+    ocr_tier: Literal["tiny", "small", "medium"] = "small"
+    ocr_runtime: Literal["auto", "openvino", "onnxruntime"] = "auto"
+    ocr_precision: Literal["fp32", "bf16"] = "fp32"
     ocr_dpi: int = Field(default=150, ge=100, le=300)
     ocr_workers: int = Field(default=0, ge=0, le=64)
+    ocr_rectify: bool = True
     force_ocr: bool = False
     image_assets: Literal["off", "metadata", "embedded"] = "metadata"
 
